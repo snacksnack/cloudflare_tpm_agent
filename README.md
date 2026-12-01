@@ -26,9 +26,44 @@ uv run pywrangler dev --config wrangler.offline.jsonc
 uv run pywrangler dev
 ```
 
-Then open http://localhost:8787. Spike endpoints from RC1-704:
-`/api/health`, `/api/spike/do`, `/api/spike/workflow` (POST to create,
-`?id=<id>` to poll), `/api/spike/ai`.
+Then open http://localhost:8787.
+
+## Seed the program data
+
+Fixtures are deterministic (fixed seed + explicit reference date: repeated
+generation is byte-identical; the SHA-256 digest is stored with the data and
+verified by tests). Admin routes are protected by a bearer token; create
+`.dev.vars` (gitignored) with one before starting the dev server:
+
+```sh
+echo 'ADMIN_TOKEN=pick-a-local-token' > .dev.vars
+uv run pywrangler dev --config wrangler.offline.jsonc
+
+# In another terminal: generate locally and POST to the Worker
+ADMIN_TOKEN=pick-a-local-token uv run python scripts/seed.py
+# Clear everything: ADMIN_TOKEN=... uv run python scripts/seed.py --reset
+```
+
+`python src/program_fixtures.py` prints the fixture JSON (`--digest` for its
+SHA-256); generation is separate from storage, so the same fixture dict can
+later feed a `jira-create` sink (see `src/fixture_sinks.py`).
+
+## API
+
+| Route | What it answers |
+|---|---|
+| `GET /api/health` | component reachability |
+| `GET /api/program` | seeded counts + fixture metadata |
+| `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key (`PC-1`, `PC-23`, `march-launch`, `sprint-23`, `marcus`) |
+| `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |
+| `GET /api/deps/{key}?direction=blockers\|dependents\|both&transitive=true\|false` | dependency traversal with depths and unresolved blockers |
+| `GET /api/history?entity_key=&event_type=&actor=&since=&until=&limit=` | audit history, newest first |
+| `POST /api/admin/seed` | replace program state (bearer token; body `{"fixture": ...}` or `{"seed": N, "reference_date": "..."}`) |
+| `POST /api/admin/reset` | clear program state (bearer token) |
+
+Spike endpoints kept from RC1-704: `/api/spike/workflow` (create,
+`?id=<id>` to poll) and `/api/spike/ai` (awaiting the authorized live
+check; structured 503 under the offline config).
 
 ## Tests
 

@@ -1,0 +1,78 @@
+"""Seed a running Program Copilot Worker with deterministic fixtures.
+
+Generates the fixture locally (same generator the Worker bundles) and POSTs
+it to the protected admin endpoint:
+
+    ADMIN_TOKEN=... python scripts/seed.py [--url http://localhost:8787]
+                                           [--seed 7]
+                                           [--reference-date 2026-12-01]
+
+The token must match the Worker's ADMIN_TOKEN (set it in .dev.vars for
+local dev). Pass --reset to clear all program data instead of seeding.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+import program_fixtures  # noqa: E402  (path set up above)
+
+
+def _post(url, token, payload):
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://localhost:8787")
+    parser.add_argument("--token", default=os.environ.get("ADMIN_TOKEN"))
+    parser.add_argument("--seed", type=int, default=program_fixtures.DEFAULT_SEED)
+    parser.add_argument(
+        "--reference-date", default=program_fixtures.DEFAULT_REFERENCE_DATE
+    )
+    parser.add_argument("--reset", action="store_true", help="clear instead of seed")
+    args = parser.parse_args(argv)
+
+    if not args.token:
+        print("error: no admin token (set ADMIN_TOKEN or pass --token)", file=sys.stderr)
+        return 2
+
+    if args.reset:
+        status, body = _post(f"{args.url}/api/admin/reset", args.token, {})
+    else:
+        fixture = program_fixtures.generate_program(
+            seed=args.seed, reference_date=args.reference_date
+        )
+        print(f"fixture digest: {program_fixtures.fixture_digest(fixture)}")
+        status, body = _post(
+            f"{args.url}/api/admin/seed", args.token, {"fixture": fixture}
+        )
+
+    print(f"HTTP {status}")
+    print(json.dumps(body, indent=2, sort_keys=True))
+    return 0 if 200 <= status < 300 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
