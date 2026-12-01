@@ -70,6 +70,19 @@ Local-dev observation: the workflow `status()` payload included a
 `__LOCAL_DEV_STEP_OUTPUTS` field - local emulator only; do not depend on the
 status shape beyond `status`, `output`, `error`.
 
+### RC1-705 follow-up on the DO seam (2026-12-01)
+
+The real state implementation replaced the spike endpoint (`/api/spike/do`
+is gone; the seed/read APIs are the living evidence). The "nested
+dicts/lists at RC1-705 scale" fallback trigger was exercised and passed: a
+full fixture (33 stories, 100 history events, ~100 KB nested dict) crossed
+Worker -> DO RPC intact, and multi-row query payloads crossed back. One
+caveat worth knowing: the RPC hop normalizes numbers through JavaScript, so
+a Python float `3.0` arrives as int `3`. Fixtures therefore carry ints only,
+which keeps their canonical JSON byte-identical across the boundary
+(verified: the digest computed inside the DO after the hop equals the one
+computed locally at generation time).
+
 ### Live checks blocked by account configuration or authorization
 
 1. **Workers AI inference** (`env.AI.run`): requires `wrangler login`; bills

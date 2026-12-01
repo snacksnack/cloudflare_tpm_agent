@@ -110,3 +110,15 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > Makes sense?
 
 *Outcome:* Agreed. ADR-001 amended on the open PR: status line now separates "implementation complete" from "live validation outstanding," and the five-step authorized AI check is recorded as the agreed protocol. Jira comment updated to the same framing. RC1-705 may start while the AI check waits for authorization.
+
+### 15. PR #1 merged
+
+> Ok. I merged PR #1. We'll start 705 in a new session.
+
+*Outcome:* Post-merge cleanup run (main synced, story branch deleted, CI on main verified). RC1-704 closed; RC1-705 begins in a new session. This entry rides along uncommitted until the rc1-705 branch's first commit, since main never takes direct commits.
+
+### 16. Start RC1-705 (new session)
+
+> Implement RC1-705 using SQLite-backed Durable Object storage. Create the PRD's schema and deterministic fixture generator, including cross-epic dependencies, plausible history, sprint capacity, and seeded data-quality problems. Use a fixed seed and explicit reference date so repeated generation is byte-identical. Implement entity lookup, fuzzy search, dependency traversal in both directions, and history queries. Keep fixture generation separate from its storage sink for the future Jira export. Protect seed/reset operations and test persistence, queries, and reproducibility.
+
+*Outcome:* RC1-705 implemented on branch `rc1-705-do-schema-fixtures`. Full SQLite schema in the Durable Object (epics, stories, dependencies, history, milestones, sprints, capacity, team, plus empty scenarios/proposals for RC1-707); deterministic generator in `src/program_fixtures.py` (33 stories, 5 epics, 24 dependency edges with cross-epic links and a 6-node transitive chain, 100 backdated history events, seeded imperfections) with a golden SHA-256 digest test; generation separated from sinks (`src/fixture_sinks.py`, `scripts/seed.py`); read APIs for entity lookup, fuzzy search, dependency traversal both directions, and history; admin seed/reset behind a bearer token that fails closed. 46 tests pass; live curl checks answered C1-C4 and C7, and the digest computed inside the DO matched the locally generated one byte for byte (after switching fixture numbers to ints - the RPC hop turns 3.0 into 3, recorded in ADR-001).
