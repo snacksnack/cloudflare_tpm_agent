@@ -1,0 +1,93 @@
+# Prompt History
+
+Actual development prompts and corrections used to build this project with Claude Code, preserved per the assignment's requirement to submit prompt history. Entries are chronological and quoted verbatim except where marked `[redacted]` (secrets or sensitive data). Assistant responses are summarized, not reproduced in full.
+
+---
+
+## 2026-12-01
+
+### 1. Initial project brief
+
+> https://job-boards.greenhouse.io/cloudflare/jobs/8255561?gh_jid=8255561  I want to build a Program Copilot for Cloudflare's optional TPM assignment found at the url in this message. Users will ask the Copilot about Jira epics, stories, dates, estimates, dependencies, and history; explore scheduling scenarios, and review changes before applying them. I prefer a Python Worker backend, React/Typescript frontend served via Workers Static Assets, SQLite backed Durable objects for program state, Cloudflare Workflows for durable processing, and Workers AI via AI Gateway for inference. Validate current Python support (worried about Pyodide vs native Python behavior/support) and config before implementation and document alterantives (most likely Typescript). Manage infrasture as code with Wrangler compatible configuration and repeatable configuration scripts (also to be committed to the repo). Keep scheduling deterministic, permissions enforced server-side, and model answers grounded in evidence. Preserve actual development prompts and corrections in docs/prompt-history.md, always redacting secrets or other sensitive data. Do not deploy publicly or create paid resources without authorization. I have created a folder to host this repo: cloudflare_tpm_agent
+
+*Outcome:* Entered plan mode. Researched the job posting's assignment requirements and the current state of Python Workers (Pyodide-based; production package deploys via pywrangler; Python Durable Objects with SQLite documented; Python Workflows SDK exists behind `python_workflows` flag with unstated maturity; AI Gateway routing via the `gateway` option on `env.AI.run`). Verdict: Python viable for the whole backend, with a documented per-component TypeScript fallback (to be recorded in ADR-001).
+
+### 2. Data source decision (answer to a clarifying question about where Jira data comes from)
+
+> Initially for quick POC purposes, we will use synthetic fixtures meant to emulate Jira epics/stories - created by script. Later, we will explore creating real Jira issues from those fixtures in my own Jira instance at https://hirereidcollins.atlassian.net. The script we use to create fixtures could also have a function to create Jira issues via Atlassian API. Does this make sense to you?
+
+*Outcome:* Fixture design set as one generator with two sinks: seed the Durable Object now; create real Jira issues via the Atlassian REST API later.
+
+### 3. Chat surface phasing
+
+> i agree with the plan. one note: the chatbot/agent will initially be located within the web UI. in a phase 2, i do like the idea of a user being able to interact via Slack. make sense?
+
+*Outcome:* Chat ships in the web UI for the assignment; Slack becomes a deferred surface reusing the same surface-agnostic chat API.
+
+### 4. PRD request and capability catalog
+
+> Before proceeding, I would like you to create a PRD. I would like to empower users to ask questions about programs like the status of a project (Epic), ask about tickets without knowing specific ticket number, ask when a story started, estimated time to complete, does the ticket have any dependencies, are any other tickets dependent on that ticket, adjust due date of a ticket to see how it impacts milestones, etc... I am open to other functionality you might suggest. Please keep these things in mind when creating ticket fixtures - so we have necessary metadata to answer those types of questions.
+
+*Outcome:* PRD drafted with capabilities C1-C7 from this prompt plus suggested additions C8-C11 (critical path/slack, risk surfacing, milestone forecast, status report draft), and the fixture metadata schema derived question-by-question. See `docs/prd.md`.
+
+### 5. Correction: write the docs, keep prompt history current
+
+> ok. please write the prd in the docs folder. it also looks like you have not start writing my prompts to the agreed upon file in docs. please do those things now.
+
+*Outcome:* Process correction acknowledged. `docs/prd.md` and this file were written; this file is now maintained in real time as prompts arrive, instead of backfilled at the end.
+
+### 6. Plan approval, scoped go-ahead
+
+> i agree with the plan. we can switch out of planning mode.  please do not execute yet - beyond writing the PRD and prompt file.
+
+*Outcome:* Plan approved. Only `docs/prd.md` and `docs/prompt-history.md` written; implementation awaits go-ahead.
+
+### 7. Create the epic and stories
+
+> Yes. Please create the necessary Epic and child stories informed by the PRD. Please ensure that the Stories are reasonably scoped.
+
+*Outcome:* Created in Jira (project RC1, label `program-copilot`): epic RC1-703 "Program Copilot (Cloudflare TPM assignment)" with stories RC1-704 (scaffold/CI/Python-seams spike + ADR-001), RC1-705 (state Durable Object + fixtures + read APIs), RC1-706 (deterministic scheduling engine), RC1-707 (scenarios/proposals/apply Workflow/roles), RC1-708 (grounded chat backend), RC1-709 (chat UI + evidence panel), RC1-710 (program board + scenario review), RC1-711 (docs + reviewer experience), and two post-submission stories RC1-712 (jira-create sink) and RC1-713 (Slack surface). Each story body is short: what + rules + exit criteria.
+
+### 8. Add a Datadog observability layer
+
+> I've just realized we have no observability layer. Can you also create an integration with Datadog similar to previous projects. I'd minimally want to know that the ui is up, api is reachable, measure token expenditure, create scorecard, etc.. . similar to what I've done for other personal projects. Make sense?
+
+*Outcome:* Two stories added under RC1-703, following the estate's established Datadog patterns: RC1-714 (emission from this repo: /api/health endpoint plus hand-posted LLM Observability spans carrying token in/out and estimated cost per Workers AI call, with the required trace-level version tag) and RC1-715 (assets as code in the central platform repo: entity YAML, dashboard, LLM spend monitor, availability SLO tagged for the scorecard, health synthetic gated on deploy authorization, CI Visibility toggle).
+
+### 9. Add an authentication layer (Okta)
+
+> We are also missing an authentication layer. I don't want just anyone using the Chat. Maybe put it behind an Okta login?
+
+Follow-up decision (choosing between Okta OIDC implemented in the Worker vs Cloudflare Access with Okta as IdP vs both): **Okta OIDC in the Worker**, and then:
+
+> yes.  i approve the updated plan.
+
+*Outcome:* Story RC1-716 created: authorization-code + PKCE OIDC flow in the Python Worker against the existing Okta tenant, Okta groups mapped to viewer/planner/approver, Worker-issued signed session cookie on top of the RC1-707 session substrate. A clearly-flagged demo-login mode (seeded users) remains for reviewers without an Okta tenant and is automatically disabled when Okta config is present. No anonymous access to chat or APIs.
+
+### 10. Fold the decisions back into the PRD
+
+> Can you update the PRD to reflect the Datadog and Okta decisions?
+
+*Outcome:* `docs/prd.md` updated: authentication subsection under Users and roles (Okta OIDC in the Worker, demo-mode rules, the Cloudflare Access alternative noted as set aside), an observability bullet under non-functional requirements (health endpoint, LLM Obs token/cost traces, Datadog assets as code with scorecard and parked synthetic), and two new success criteria (no unauthenticated access; every chat turn traced with token counts and the service scored on the estate scorecard).
+
+### 11. Clarification: layered auth with Cloudflare Access
+
+> Just a quick clarification - Okta will authenticate the end user interacting with the Chatbot, but Cloudflare Access will be protecting the application and ensures that user is logged via Okta, yes?
+
+Clarified the difference between the Worker-only design (as then decided) and the layered model being described. Offered to amend; the answer:
+
+> Yes - the layered approach seems more robust.
+
+*Outcome:* Auth design amended to layered. RC1-716 unchanged (Worker-level Okta OIDC + sessions, sole gate in local dev). New story RC1-717: Cloudflare Access application on the deployed hostname with Okta as the Zero Trust identity provider, plus Worker-side verification of the Access JWT so edge bypasses are rejected - gated on deploy authorization, free tier, captured as repeatable scripts. PRD authentication section rewritten to the two-layer model.
+
+### 12. Start RC1-704 (new session)
+
+> Implement RC1-704. Inspect the existing repository before scaffolding. Set up the Python Worker, React/Vite frontend, Cloudflare configuration, and GitHub Actions for pytest and the frontend build, without a deployment job. Exercise Python Durable Object SQLite access, Python Workflow creation/execution, and Workers AI inference with AI Gateway routing. Verify current official documentation and record actual results, limitations, and per-component TypeScript fallback criteria in ADR-001. Clearly identify any live checks blocked by account configuration or authorization.
+
+*Outcome:* Began RC1-704: inspected the repo (docs only so far), re-read the ticket, PRD, and approved plan before scaffolding.
+
+### 13. Correction: keep prompt history current, in every session
+
+> please remember to record all prompts to docs/prompt-history.md for this session and any session working on the cloudflare_tpm_agent repo.
+
+*Outcome:* Acknowledged; entries 12-13 recorded immediately and the standing rule extended to every session touching this repo.

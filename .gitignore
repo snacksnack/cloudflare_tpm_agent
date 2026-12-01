@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+web/dist/
+
+# Wrangler / Cloudflare (pywrangler-generated)
+.wrangler/
+.dev.vars
+.env
+pylock.toml
+python_modules/
+.venv-workers/
+web/tsconfig.tsbuildinfo
+
+# Editors / OS
+.DS_Store
+*.swp

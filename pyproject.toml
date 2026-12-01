@@ -1,0 +1,16 @@
+[project]
+name = "program-copilot"
+version = "0.1.0"
+description = "Program Copilot - conversational program status, scheduling what-ifs, and reviewed changes on Cloudflare (Python Worker)"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "workers-py",
+    "workers-runtime-sdk",
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

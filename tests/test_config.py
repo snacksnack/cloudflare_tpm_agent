@@ -1,0 +1,46 @@
+"""Config sanity: wrangler.jsonc carries every binding the design needs, and
+wrangler.offline.jsonc is exactly the canonical config minus the AI binding."""
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_jsonc(name: str) -> dict:
+    text = (ROOT / name).read_text()
+    text = re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE)
+    return json.loads(text)
+
+
+def test_canonical_config_declares_all_components():
+    cfg = load_jsonc("wrangler.jsonc")
+    assert cfg["main"] == "src/entry.py"
+    assert "python_workers" in cfg["compatibility_flags"]
+    assert "python_workflows" in cfg["compatibility_flags"]
+
+    do_classes = [b["class_name"] for b in cfg["durable_objects"]["bindings"]]
+    assert "ProgramStateDO" in do_classes
+    sqlite_classes = [c for m in cfg["migrations"] for c in m["new_sqlite_classes"]]
+    assert "ProgramStateDO" in sqlite_classes
+
+    wf_classes = [w["class_name"] for w in cfg["workflows"]]
+    assert "ApplyChangesWorkflow" in wf_classes
+
+    assert cfg["ai"]["binding"] == "AI"
+
+    assert cfg["assets"]["directory"] == "web/dist"
+    assert cfg["assets"]["not_found_handling"] == "single-page-application"
+    assert "/api/*" in cfg["assets"]["run_worker_first"]
+
+
+def test_offline_config_is_canonical_minus_ai():
+    canonical = load_jsonc("wrangler.jsonc")
+    offline = load_jsonc("wrangler.offline.jsonc")
+    del canonical["ai"]
+    assert offline == canonical
+
+
+def test_entrypoint_exists():
+    assert (ROOT / "src" / "entry.py").is_file()
