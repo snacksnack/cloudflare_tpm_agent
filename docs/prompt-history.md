@@ -91,3 +91,22 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > please remember to record all prompts to docs/prompt-history.md for this session and any session working on the cloudflare_tpm_agent repo.
 
 *Outcome:* Acknowledged; entries 12-13 recorded immediately and the standing rule extended to every session touching this repo.
+
+### 14. Review feedback on the RC1-704 spike verdicts
+
+> That's enough evidence to continue Python-first, with Workers AI integration still explicitly unverified. "Blocked" is the right verdict; changing languages wouldn't resolve missing authentication.
+>
+> I'd distinguish:
+> - RC1-704 implementation complete: scaffold, spike code, and ADR are ready for review.
+> - Live validation outstanding: Workers AI through AI Gateway, plus hosted deployment checks. The story shouldn't imply all three integrations passed.
+> The next authorized AI check should:
+> 1. Authenticate the CLI and identify the intended account.
+> 2. Verify or create the intended AI Gateway within the agreed free-tier constraints.
+> 3. Send one small inference request through the Python binding.
+> 4. Confirm both the response and corresponding Gateway log entry.
+> 5. Record the result in ADR-001.
+> You can proceed with RC1-705's state and fixtures work while that check is pending. Keep mocked AI checks clearly labeled.
+>
+> Makes sense?
+
+*Outcome:* Agreed. ADR-001 amended on the open PR: status line now separates "implementation complete" from "live validation outstanding," and the five-step authorized AI check is recorded as the agreed protocol. Jira comment updated to the same framing. RC1-705 may start while the AI check waits for authorization.

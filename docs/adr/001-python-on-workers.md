@@ -1,6 +1,9 @@
 # ADR-001: Python on Cloudflare Workers, with per-component TypeScript fallbacks
 
-**Status:** Accepted 2026-12-01 (spike executed 2026-12-01, RC1-704)
+**Status:** Accepted 2026-12-01 (spike executed 2026-12-01, RC1-704).
+Implementation of the spike is complete; **live validation of Workers AI via
+AI Gateway, and all hosted-deployment checks, remain outstanding** - two of
+three seams passed locally, not three.
 **Deciders:** Reid Collins
 
 ## Context
@@ -79,6 +82,23 @@ status shape beyond `status`, `output`, `error`.
 3. **Production deploy** of a Python Worker with DO + Workflow + packages:
    deploy is explicitly gated for this project. Local-dev passes do not prove
    production parity (e.g., the Python DO docs gap above).
+
+### Agreed protocol for the first authorized AI check (decided 2026-12-01)
+
+1. Authenticate the CLI (`wrangler login`) and confirm the intended account
+   with `wrangler whoami`.
+2. Verify or create the intended AI Gateway (`program-copilot`) within the
+   agreed free-tier constraints.
+3. Send one small inference request through the Python binding
+   (`/api/spike/ai`).
+4. Confirm both the response and the corresponding AI Gateway log entry
+   (proves the request actually traversed the gateway - necessary because
+   nonexistent-gateway behavior is undocumented).
+5. Record the result in this ADR and flip the seam's verdict.
+
+Until then, any stand-in for the AI call in tests or fixtures must be clearly
+labeled as mocked; RC1-705 (state + fixtures) proceeds in parallel and does
+not depend on this check.
 
 ## Per-component TypeScript fallback criteria
 
