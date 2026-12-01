@@ -1,0 +1,33 @@
+// Canonical Worker configuration (infrastructure as code).
+// NOTE: wrangler.offline.jsonc is this file minus the "ai" binding, for running
+// `pywrangler dev` without a Cloudflare login (Workers AI always calls the real
+// account, even in local dev). tests/test_config.py keeps the two in sync.
+{
+  "name": "program-copilot",
+  "main": "src/entry.py",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["python_workers", "python_workflows"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROGRAM_STATE", "class_name": "ProgramStateDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ProgramStateDO"] }
+  ],
+  "workflows": [
+    {
+      "name": "apply-changes",
+      "binding": "APPLY_CHANGES",
+      "class_name": "ApplyChangesWorkflow"
+    }
+  ],
+  "ai": { "binding": "AI" },
+  "assets": {
+    "directory": "web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true }
+}

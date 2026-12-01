@@ -1,0 +1,34 @@
+// Offline local-dev configuration: identical to wrangler.jsonc MINUS the "ai"
+// binding. Workers AI has no local simulator - with an "ai" binding present,
+// `wrangler dev` requires a Cloudflare login and bills real usage. Reviewers
+// without a Cloudflare account (and unauthenticated CI/dev runs) use:
+//   uv run pywrangler dev --config wrangler.offline.jsonc
+// tests/test_config.py asserts this file stays in sync with wrangler.jsonc.
+{
+  "name": "program-copilot",
+  "main": "src/entry.py",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["python_workers", "python_workflows"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROGRAM_STATE", "class_name": "ProgramStateDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ProgramStateDO"] }
+  ],
+  "workflows": [
+    {
+      "name": "apply-changes",
+      "binding": "APPLY_CHANGES",
+      "class_name": "ApplyChangesWorkflow"
+    }
+  ],
+  "assets": {
+    "directory": "web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true }
+}
