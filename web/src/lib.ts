@@ -285,3 +285,12 @@ export function isStalePending(
     proposal.base_revision !== currentRevision
   );
 }
+
+/** Primitive usage entries for the Details token row. Live Workers AI
+ * usage nests objects (e.g. prompt_tokens_details), which would render
+ * as "[object Object]"; only numbers and strings are shown. */
+export function usageEntries(usage: Record<string, unknown>): string[] {
+  return Object.entries(usage)
+    .filter(([, v]) => typeof v === "number" || typeof v === "string")
+    .map(([k, v]) => `${k} ${v}`);
+}

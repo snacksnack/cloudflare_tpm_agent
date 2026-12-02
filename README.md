@@ -113,17 +113,21 @@ injected failure, role enforcement, the board, and the full walkthrough
 above, in the browser and by curl. Backend and frontend test suites run in
 CI on every PR.
 
-**Outstanding — Workers AI / AI Gateway live checks:** live Llama 3.3
-inference through AI Gateway has not yet been exercised, because it requires
-an authenticated Cloudflare account (`wrangler login` is itself a gated
-account mutation for this project, and billing starts even in local dev).
-The call path is written and configured (model and gateway ids are wrangler
-`vars`); the agreed five-step verification protocol — authenticate, verify
-the gateway, one inference through the Python binding, confirm the AI
-Gateway log entry, record the verdict — is in
+**Verified live against the real account (2026-12-02, RC1-726):** Llama 3.3
+inference through the `program-copilot` AI Gateway, from the Python
+binding/FFI path, with matching entries confirmed in the AI Gateway logs
+(successful inference alone does not prove gateway traversal; a nonexistent
+gateway id turns out to fail the call outright). `/api/chat` and the UI
+produce real model narration labeled `workers-ai` with evidence-backed
+citation chips, and the labeled deterministic fallback was verified for a
+live inference failure and for validator-rejected model output. The
+five-step protocol, full sanitized evidence, and which negative checks were
+live vs controlled are recorded in
 [`docs/adr/001-python-on-workers.md`](docs/adr/001-python-on-workers.md).
-Hosted-deployment checks are likewise outstanding: no deploy happens without
-explicit authorization.
+
+**Outstanding:** hosted-deployment checks — no deploy happens without
+explicit authorization. Under the offline config (no Cloudflare account)
+every answer remains the labeled deterministic rendering.
 
 **Deterministic fallback.** Chat answers are grounded either way: the
 backend computes the evidence first, and the model may only narrate it. When
@@ -169,8 +173,13 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
 
 ## Known limitations
 
-- **AI narration is not yet live-verified** (above). Until the authorized
-  check runs, every answer is the labeled deterministic rendering.
+- **Model narration is validated for consistency, not attribution.** The
+  filter bounds which dates and numbers a narration may state (membership
+  in the evidence), not which field a value is attributed to — one live
+  answer attributed the as-of date to a story's start. Citation validity
+  does not prove factual attribution; the evidence panel stays the
+  authoritative view. (Observed and recorded in ADR-001; the validator and
+  its documented limits are deliberately unchanged.)
 - **Demo login is active** because Okta OIDC (RC1-716) is not yet
   configured; the auto-disable rule is implemented for when it is.
 - **Local dev only.** Deployment, Cloudflare Access at the edge (RC1-717),

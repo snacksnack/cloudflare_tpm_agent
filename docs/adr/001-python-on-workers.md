@@ -1,9 +1,9 @@
 # ADR-001: Python on Cloudflare Workers, with per-component TypeScript fallbacks
 
 **Status:** Accepted 2026-12-01 (spike executed 2026-12-01, RC1-704).
-Implementation of the spike is complete; **live validation of Workers AI via
-AI Gateway, and all hosted-deployment checks, remain outstanding** - two of
-three seams passed locally, not three.
+Workers AI via AI Gateway was live-verified 2026-12-02 (RC1-726, below), so
+all three seams have now passed in local dev against the real account.
+**Hosted-deployment checks remain outstanding.**
 **Deciders:** Reid Collins
 
 ## Context
@@ -64,7 +64,7 @@ only if Python Workers themselves prove unusable in production.
 |---|---|---|
 | Python DO + SQLite (`ctx.storage.sql`) | **PASS** | DDL in `__init__`, parameterized INSERT, `SELECT ... .one()` with attribute access, `databaseSize`; dict return crossed the DO RPC boundary; state persisted across requests (row count 1 → 2). `/api/spike/do`. |
 | Python Workflow create/run | **PASS** | `self.env.APPLY_CHANGES.create()` returned an instance id; both decorator steps executed with a value passed between steps and retry config accepted; `status()` reached `complete` with step outputs. `/api/spike/workflow`. |
-| Workers AI via AI Gateway from Python | **BLOCKED (not failed)** | Code path written (`to_js` option bag with `gateway.id`); live execution requires an authenticated Cloudflare account, and `wrangler whoami` shows this machine is not logged in. `wrangler login` is itself a gated account mutation for this project, so the live check awaits explicit authorization. `/api/spike/ai` returns a structured 503 under the offline config. |
+| Workers AI via AI Gateway from Python | **PASS (live, 2026-12-02, RC1-726)** | The FFI option bag is honored: one small inference through `/api/spike/ai` returned "ready" (42 in / 2 out tokens) and the matching request appeared in the `program-copilot` AI Gateway log. Full evidence below. `/api/spike/ai` still returns a structured 503 under the offline config. |
 
 Local-dev observation: the workflow `status()` payload included a
 `__LOCAL_DEV_STEP_OUTPUTS` field - local emulator only; do not depend on the
@@ -85,16 +85,16 @@ computed locally at generation time).
 
 ### Live checks blocked by account configuration or authorization
 
-1. **Workers AI inference** (`env.AI.run`): requires `wrangler login`; bills
-   real usage even in local dev. Awaiting go-ahead.
-2. **AI Gateway routing**: the `program-copilot` gateway does not exist yet;
-   creating a gateway (or relying on the auto-created `default` one) is an
-   account mutation/authenticated action. Error behavior for a nonexistent
-   gateway id is undocumented, so the first authorized run must verify the
-   request actually traverses the gateway (check AI Gateway logs).
+1. **Workers AI inference** (`env.AI.run`): ~~awaiting go-ahead~~ **done
+   2026-12-02** (RC1-726, below), authorized by Reid in the RC1-726 session.
+2. **AI Gateway routing**: ~~gateway does not exist yet~~ **done
+   2026-12-02**: the `program-copilot` gateway was created in the dashboard
+   (free tier, request logging on, standard Workers AI billing, no cache /
+   rate limit / spend features) and traversal was confirmed in its logs.
 3. **Production deploy** of a Python Worker with DO + Workflow + packages:
    deploy is explicitly gated for this project. Local-dev passes do not prove
-   production parity (e.g., the Python DO docs gap above).
+   production parity (e.g., the Python DO docs gap above). **Still
+   outstanding.**
 
 ### Agreed protocol for the first authorized AI check (decided 2026-12-01)
 
@@ -109,9 +109,70 @@ computed locally at generation time).
    nonexistent-gateway behavior is undocumented).
 5. Record the result in this ADR and flip the seam's verdict.
 
-Until then, any stand-in for the AI call in tests or fixtures must be clearly
-labeled as mocked; RC1-705 (state + fixtures) proceeds in parallel and does
-not depend on this check.
+### Protocol executed 2026-12-02 (RC1-726) - results and evidence
+
+All five steps ran against the real account in local dev
+(`uv run pywrangler dev`, canonical `wrangler.jsonc`). Evidence is
+sanitized: identifiers below are non-secret correlation ids.
+
+1. **Authenticated.** `wrangler login` (OAuth, authorized by Reid in the
+   session) and `wrangler whoami` confirmed the intended account.
+2. **Gateway created.** `program-copilot` did not exist; created in the
+   dashboard with request logging on, standard Workers AI billing, and no
+   cache / rate-limit / spend / retry features. Free tier.
+3. **Inference through the Python binding.** `GET /api/spike/ai` →
+   `ok: true`, response text "ready", usage 42 prompt / 2 completion
+   tokens, ~1.53 neurons, response id
+   `chatcmpl-53c2a128-4a33-4f0e-8ad3-88f89b4adf07`, `created` 1796240695.
+   One observation: the raw response's `model` field reported
+   `@cf/meta/llama-3.3-70b-instruct-sd` for the requested
+   `...-fp8-fast` id (a backend serving variant); the gateway log and the
+   chat `model` metadata both report the configured `...-fp8-fast` id.
+4. **Gateway traversal confirmed.** The AI Gateway log shows the matching
+   event: metadata id `01M8W4KQZ4RR27XSFTSH1BN7H3`, requestId
+   `01a23849-dfe2-7230-941b-4e20a92394d5`, `gateway_id: program-copilot`,
+   type "Workers AI Binding", outcome success, 42 in / 2 out tokens,
+   643 ms, timestamp second equal to the response's `created` value
+   (1796240695). A later `/api/chat` turn produced a second matching
+   event (662 in / 92 out); the UI walkthrough added two more. Request
+   and response payloads are visible in the gateway log detail, so
+   traversal is proven by content as well as counts.
+5. **Recorded here; seam verdict flipped to PASS** (table above).
+
+**Nonexistent-gateway behavior (previously undocumented) is now known
+empirically:** with `AI_GATEWAY_ID` pointed at a gateway id that does not
+exist, `env.AI.run` **fails outright** with
+`AiGatewayError: 2001: Please configure AI Gateway in the Cloudflare
+dashboard` - it does not silently skip the gateway. The chat surface turns
+this into the labeled deterministic fallback like any other inference
+failure.
+
+**Negative checks (each labeled live vs controlled):**
+
+- *Inference failure → labeled fallback:* **live.** With `LLAMA_MODEL`
+  temporarily set to a nonexistent id, `POST /api/chat` returned the
+  deterministic rendering with `model.narrator: "deterministic"` and
+  `fallback_reason: "Workers AI call failed: AiError: 5007: No such model
+  ... or task"`. Same result for the nonexistent-gateway case above.
+- *Validator-rejected narration → labeled fallback:* **controlled over
+  live inference.** With `NARRATION_MAX_TOKENS` temporarily clamped to 10,
+  the real model's truncated output carried no citations and the
+  consistency filter rejected it: `fallback_reason: "model narration
+  rejected: narration carried no citations"`, deterministic rendering
+  returned. The validator's unit behavior is separately pinned by
+  controlled pytest cases in `tests/test_chat.py`. Both temporary
+  overrides were reverted; the committed config and code are unchanged.
+
+**Consistency-filter limitation observed live.** One live narration stated
+that PC-23 "started on 2026-12-01"; the record's start is 2026-11-25, and
+2026-12-01 is the as-of date, which is present in the evidence. The filter
+bounds WHICH dates and numbers may be stated (membership), not WHICH FIELD
+a value is attributed to, exactly as documented in `src/chat.py` - citation
+validity does not prove factual attribution. The validator and its
+documented limitations are deliberately unchanged by RC1-726.
+
+Mocked or deterministic narration continues to be labeled as such; it is
+never presented as model output.
 
 ## Per-component TypeScript fallback criteria
 
@@ -139,6 +200,13 @@ a hunch. Record any triggered fallback in a follow-up ADR.
   authorization** and still follows the five-step protocol above. Until it
   runs, chat answers label themselves `model.narrator: "deterministic"` -
   mocked/deterministic narration is never presented as model output.
+- Update (2026-12-02, RC1-726): the protocol ran and the AI seam passed
+  (results above). `/api/chat` and the web UI now produce real model
+  narration (`model.narrator: "workers-ai"`) when the AI binding is
+  present, with the deterministic fallback live-verified for inference
+  failure and validator rejection. The offline config remains the default
+  for reviewers without a Cloudflare account and still produces labeled
+  deterministic answers. Hosted-deployment checks remain outstanding.
 - `wrangler.offline.jsonc` (canonical config minus the AI binding) stays in the
   repo so reviewers without a Cloudflare account can run everything except AI;
   a test keeps it in sync with `wrangler.jsonc`.

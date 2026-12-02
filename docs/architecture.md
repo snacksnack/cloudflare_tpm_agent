@@ -46,7 +46,7 @@ flowchart TB
 
 | Assignment requirement | Where it lives |
 |---|---|
-| **LLM** | Llama 3.3 (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) on Workers AI, routed through AI Gateway (`gateway` option on `env.AI.run`; ids are wrangler `vars`). Used for narration only; every date and number is computed deterministically in code first. Live inference awaits an authorized account check (ADR-001) — until then answers are a labeled deterministic rendering of the same evidence. |
+| **LLM** | Llama 3.3 (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) on Workers AI, routed through AI Gateway (`gateway` option on `env.AI.run`; ids are wrangler `vars`). Used for narration only; every date and number is computed deterministically in code first. Live inference through the gateway was verified 2026-12-02 (RC1-726, evidence in ADR-001); under the offline config answers are a labeled deterministic rendering of the same evidence. |
 | **Workflow / coordination** | Cloudflare Workflows: `ApplyChangesWorkflow` coordinates proposal application (validate → snapshot → apply) with retries and idempotency, mutating the Durable Object in one transaction. Durable Objects additionally serialize all state access. |
 | **User input** | Chat (plus board, scenario builder, and review screens) in a React SPA served by Workers Static Assets; the chat contract is surface-agnostic so a Slack surface can POST the same body later. |
 | **Memory / state** | A SQLite-backed Durable Object (`ProgramStateDO`) holds the whole program: entities, dependencies, scenarios, proposals, owner-reported remaining effort, finish constraints, an append-only history, and a monotonic `state_revision`. |
@@ -117,7 +117,7 @@ bearer-token admin routes.
 | `POST /api/proposals/{id}/apply` | approver only: starts ApplyChangesWorkflow; stale or duplicate applies get a 409 |
 | `POST /api/proposals/{id}/reject` | approver only: reject with an optional note |
 | `POST /api/admin/seed` · `/api/admin/reset` | replace / clear program state (bearer `ADMIN_TOKEN`, fails closed) |
-| `GET /api/spike/workflow?id=` · `/api/spike/ai` | spike endpoints kept from the stack validation; `/api/spike/ai` is the designated probe for the outstanding authorized Workers AI check (structured 503 under the offline config) |
+| `GET /api/spike/workflow?id=` · `/api/spike/ai` | spike endpoints kept from the stack validation; `/api/spike/ai` is the designated probe for the authorized Workers AI check (passed live 2026-12-02, RC1-726; structured 503 under the offline config) |
 
 Scenario change sets keep four kinds distinct (see `docs/scheduling.md`):
 `target_date_changes`, `finish_delays`, `added_effort_minutes`, and

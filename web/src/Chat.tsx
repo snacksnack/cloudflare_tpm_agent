@@ -9,7 +9,7 @@ import { ApiError, fetchEntity, sendChat } from "./api";
 import { describePageContext, wirePageContext } from "./copilotLib";
 import EvidencePanel, { type InspectorState } from "./EvidencePanel";
 import { formatLongDate, provenanceTag } from "./evidenceLib";
-import { lastUserMessage, optionMessage, segmentAnswer, wireConversation } from "./lib";
+import { lastUserMessage, optionMessage, segmentAnswer, usageEntries, wireConversation } from "./lib";
 import type {
   AssistantTurn,
   ClarificationOption,
@@ -449,9 +449,7 @@ function AssistantMessage({
               <div className="fact-row">
                 <dt>tokens</dt>
                 <dd>
-                  {Object.entries(model.usage)
-                    .map(([k, v]) => `${k} ${v}`)
-                    .join(" · ")}
+                  {usageEntries(model.usage).join(" · ")}
                 </dd>
               </div>
             )}
