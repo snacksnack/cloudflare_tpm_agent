@@ -280,3 +280,27 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > Keep scenario redesign, persistent Copilot, and evidence-view redesign in their separate tickets. Record shared UI decisions in docs/ui-decisions.md and update prompt history. Run appropriate tests and verify desktop and narrow layouts in the browser. Open a PR with verification evidence and move RC1-718 to In Review. Don't deploy or access the Cloudflare account.
 
 *Outcome:* RC1-718 implemented on branch `rc1-718-board-ui-foundations`, frontend-only - the engine, board payload, and narration validator are untouched (276 pytest unchanged and green). Shared visual foundations in `web/src/app.css`: off-white/ink palette with exactly two accent roles - blue #0F62FE for "look here / act here" (links, citations, primary actions, the critical-path marker - never a status) and orange #B54708 as the only "bad" color, reserved for risk to a date; Space Mono bundled locally; uppercase section labels over a 2px ink rule; selected tabs filled black; the demo banner became a full-width ink bar. The board is overview-first: deterministic program summary and always-visible provenance line ("dates computed by the scheduling engine, not the AI"), milestone cards speaking the four-state vocabulary (On track / Late / Unknown / Late, more unknown - mapped from engine fields in a vitest-pinned helper; incomplete forecasts render "not available" plus a labeled "≥ date, from known work only" lower bound), Needs attention split into Risks (overcommitment, forecasts past due, overdue) versus Data gaps (grouped by the engine's reason codes, with the downstream `upstream_forecast_incomplete` shadow excluded), collapsible epics (attention epics open, quiet ones one-line) with a timeline view (engine dates only; blue = dependency-only critical path with the capacity-constrained caption spelling out the distinction; orange due ticks; "no forecast: reasons" instead of invented bars) and the full RC1-710 table one toggle away, activity as readable sentences with an apply's raw mutation events folded under the proposal headline, and a technical-details disclosure that names fixture seed/digest/schema version as payload gaps rather than computing stand-ins. Shared rules recorded in docs/ui-decisions.md, including the mockup conflict call (page 1 shows ON TRACK in blue; the color-system page says blue is never a status - the system page wins). Suites 276 pytest + 48 vitest (19 new helper tests, 5 Board component tests pinning the four states, lower-bound rendering, and collapse). Browser-verified desktop and 430px narrow: unknown milestones live, then a finish-delay proposal (PC-17 not before Jan 20) built, proposed, and applied through the restyled Scenarios/Proposals views flipped telemetry-ga to "Late, more unknown" on the board at revision 4 with its risk row and grouped apply activity; complete-forecast states are pinned by component tests because the seeded program's deliberate C9 imperfections keep every milestone incomplete live. Two bugs found in the browser and fixed with regression cover: "estimate noned → 4d" on a null old value, and date labels clipped inside narrow timeline bars. No deploy.
+
+### 40. PR #8 merged
+
+> looks good. i merged pr #8
+
+*Outcome:* Post-merge cleanup: main synced, story branch deleted, CI on main verified green. RC1-718 marked Done. This entry rides along uncommitted until the next story branch's first commit, since main never takes direct commits.
+
+### 41. Session close
+
+> ok. closing this session.
+
+*Outcome:* Session ends with RC1-718 Done (overview-first board, four-state milestone vocabulary, risks-vs-gaps split, collapsible epics with timeline/table views, readable activity, and the shared visual foundations in docs/ui-decisions.md; PR #8 merged). RC1-711 (quickstart baseline) starts in a new session, then RC1-719, with RC1-721 before RC1-720 if time permits. The Workers AI live inference check stays queued behind deploy/login authorization (ADR-001).
+
+### 42. Start RC1-711 (new session)
+
+> Implement RC1-711 using its Jira acceptance criteria. Read the PRD, repository instructions, and current implementation first, including the merged RC1-718 UI.
+>
+> Create a concise README and reviewer quickstart covering setup, configuration, local startup, fixture seeding, demo users/roles, architecture, and tests. Include a reproducible walkthrough: ask a question → simulate a slip → review the diff → propose → approve → verify the board and history.
+>
+> Verify the quickstart from a clean local setup without disturbing existing development data. Clearly distinguish verified functionality from outstanding live Workers AI/AI Gateway checks, and explain deterministic fallback, demo authentication, and known limitations. Document required secrets by name only.
+>
+> Update prompt history, open a PR with verification results, and move RC1-711 to In Review. Don't deploy or access the Cloudflare account.
+
+*Outcome:* (session in progress)

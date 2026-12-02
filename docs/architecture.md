@@ -1,0 +1,179 @@
+# Architecture
+
+How the Program Copilot is put together, what each Cloudflare component does,
+and where the assignment's four required components live. The README covers
+how to run it; this document covers how it works.
+
+## System diagram
+
+```mermaid
+flowchart TB
+    subgraph Browser
+        SPA["React SPA (web/)<br/>Chat · Board · Scenarios · Proposals<br/>keyed by signed-in identity"]
+    end
+
+    subgraph Worker["Python Worker (src/entry.py)"]
+        AUTH["Session auth (src/auth.py)<br/>HMAC-signed cookie, roles checked on every route"]
+        ROUTES["/api/* routes"]
+        ASSETS["Workers Static Assets<br/>serves web/dist, SPA fallback"]
+    end
+
+    subgraph DO["ProgramStateDO (SQLite-backed Durable Object)"]
+        STORE["Program state (src/program_store.py)<br/>epics · stories · dependencies · milestones<br/>sprints · team · capacity"]
+        CC["Change control (src/change_control.py)<br/>scenarios · proposals · append-only history<br/>state_revision counter"]
+        ENGINE["Scheduling engine (src/scheduler.py + schedule_adapter.py)<br/>deterministic: forecasts, critical path, what-if diffs"]
+        CHATG["Evidence gathering (src/chat.py)<br/>read-only, per-capability C1–C11"]
+    end
+
+    WF["ApplyChangesWorkflow (Cloudflare Workflows)<br/>validate → snapshot → apply<br/>one transaction, idempotent per apply_id"]
+
+    AI["Workers AI (Llama 3.3)<br/>via AI Gateway<br/>narrates evidence only — never computes, never writes"]
+
+    SPA -->|"fetch /api/*"| ROUTES
+    SPA -->|static files| ASSETS
+    ROUTES --> AUTH
+    ROUTES -->|RPC| STORE
+    ROUTES -->|RPC| CC
+    ROUTES -->|RPC| CHATG
+    CC --> ENGINE
+    CHATG --> ENGINE
+    ROUTES -->|"approver applies a proposal"| WF
+    WF -->|RPC steps| CC
+    ROUTES -->|"narration (canonical config only)"| AI
+```
+
+## Assignment component mapping
+
+| Assignment requirement | Where it lives |
+|---|---|
+| **LLM** | Llama 3.3 (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) on Workers AI, routed through AI Gateway (`gateway` option on `env.AI.run`; ids are wrangler `vars`). Used for narration only; every date and number is computed deterministically in code first. Live inference awaits an authorized account check (ADR-001) — until then answers are a labeled deterministic rendering of the same evidence. |
+| **Workflow / coordination** | Cloudflare Workflows: `ApplyChangesWorkflow` coordinates proposal application (validate → snapshot → apply) with retries and idempotency, mutating the Durable Object in one transaction. Durable Objects additionally serialize all state access. |
+| **User input** | Chat (plus board, scenario builder, and review screens) in a React SPA served by Workers Static Assets; the chat contract is surface-agnostic so a Slack surface can POST the same body later. |
+| **Memory / state** | A SQLite-backed Durable Object (`ProgramStateDO`) holds the whole program: entities, dependencies, scenarios, proposals, owner-reported remaining effort, finish constraints, an append-only history, and a monotonic `state_revision`. |
+
+## Design rules the code enforces
+
+- **Deterministic scheduling.** The engine (`src/scheduler.py`) is pure
+  integer-minute arithmetic: resource-constrained simulation for forecasts,
+  dependency-only CPM for the critical path (labeled as such — they are
+  different models and the UI keeps them distinct), explicit completeness
+  verdicts (`complete` / `assumption_dependent` / `incomplete` with reason
+  codes). Same inputs, same output, pinned by golden tests.
+- **Grounded answers.** Chat gathers evidence read-only inside the DO,
+  computes everything in code, and only then lets the model narrate. A
+  consistency filter rejects narration containing dates or numbers absent
+  from the evidence, uncaveated incomplete forecasts, or citations outside
+  the evidence; rejected narration falls back to a deterministic rendering,
+  labeled in `model.narrator` with the fallback reason.
+- **Review-before-apply.** The LLM and the UI can at most *create a
+  proposal* (planner role). A proposal stores the normalized change set, the
+  resolved absolute mutations, the computed impact, and the `base_revision`
+  it was evaluated at. Applying is approver-only, runs through the Workflow,
+  and fails closed with a 409 if the state has moved (strict revision
+  equality). Everything lands in the append-only history.
+- **Server-side permissions, twice.** The Worker gates every route, and
+  mutating DO RPCs re-verify the session and re-check the role. The UI never
+  gates alone: buttons render and the server's 403/409 is shown verbatim.
+- **Atomicity and isolation are separate guarantees.** The DO serializes
+  access (isolation); the apply's final write runs inside a single database
+  transaction (atomicity) — mutations, history events, revision bump, and
+  marker commit or roll back together, proven by a failure-injection test.
+
+## The pure-module pattern
+
+All SQL and domain logic lives in pure Python modules (`program_store`,
+`scheduler`, `schedule_adapter`, `change_control`, `chat`, `board`, `auth`)
+behind a small database-adapter protocol (`exec` + `transaction`).
+`src/entry.py` only wires them to the Workers runtime. pytest runs the same
+SQL on a stdlib `sqlite3` twin of the DO's storage (with
+`PRAGMA foreign_keys=ON`, matching the DO's behavior), so the backend suite
+covers the real queries without a running Worker.
+
+The offline config (`wrangler.offline.jsonc`) is the canonical config minus
+the `ai` binding — Workers AI has no local simulator and requires an
+authenticated account even in dev — and a test asserts the two configs stay
+in sync.
+
+## API surface
+
+All routes require a session except `/api/health`, `/api/auth/*`, and the
+bearer-token admin routes.
+
+| Route | What it answers |
+|---|---|
+| `GET /api/health` | component reachability |
+| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
+| `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?}` → answer + citations + evidence + context |
+| `GET /api/board` | program board read model: epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
+| `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
+| `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key |
+| `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |
+| `GET /api/deps/{key}?direction=blockers\|dependents\|both&transitive=true\|false` | dependency traversal with depths and unresolved blockers |
+| `GET /api/history?entity_key=&event_type=&actor=&since=&until=&limit=` | audit history, newest first |
+| `POST /api/whatif` | one-off scenario evaluation: `{"changes": ...}` → baseline, scenario, reproducible diff (viewer) |
+| `GET·POST /api/scenarios`, `GET·PUT·DELETE /api/scenarios/{id}` | persisted what-if overlays (mutations need planner) |
+| `GET /api/scenarios/{id}/evaluate` | evaluate a stored scenario against the current state |
+| `GET·POST /api/proposals`, `GET /api/proposals/{id}` | proposals: exact change set + impact, bound to a `base_revision` (create needs planner) |
+| `POST /api/proposals/{id}/apply` | approver only: starts ApplyChangesWorkflow; stale or duplicate applies get a 409 |
+| `POST /api/proposals/{id}/reject` | approver only: reject with an optional note |
+| `POST /api/admin/seed` · `/api/admin/reset` | replace / clear program state (bearer `ADMIN_TOKEN`, fails closed) |
+| `GET /api/spike/workflow?id=` · `/api/spike/ai` | spike endpoints kept from the stack validation; `/api/spike/ai` is the designated probe for the outstanding authorized Workers AI check (structured 503 under the offline config) |
+
+Scenario change sets keep four kinds distinct (see `docs/scheduling.md`):
+`target_date_changes`, `finish_delays`, `added_effort_minutes`, and
+`remaining_overrides`.
+
+## The chat contract
+
+`POST /api/chat` answers the PRD's C1–C11 questions. Intent routing,
+reference resolution (explicit keys, fuzzy text, follow-ups with a
+confidence margin), and the change-phrase parser are deterministic code; the
+parser *clarifies* ambiguous wording ("PC-23 takes another week") instead of
+coercing it into one of the four change kinds. Responses carry `answer`,
+`citations` (bounded to the evidence, so the model cannot mint a reference),
+the `evidence` payload the UI renders as authoritative facts, and a
+`context` object stamped with the `state_revision` the evidence was computed
+at. Clients echo prior turns back verbatim as
+`conversation: [{"role", "content", "context"}]`; the echoed context is
+revalidated server-side as untrusted input. "Propose that change" binds to
+the revision the change was evaluated at — if the program has moved, the
+copilot asks for a fresh what-if instead of proposing against changed state.
+Direct edit requests ("mark PC-23 done") are refused or redirected into the
+what-if/proposal flow. Empty evidence yields a refusal, not a guess.
+
+## End-to-end flow by curl
+
+The README's walkthrough uses the UI; the same loop is scriptable. Login
+responses set an HttpOnly cookie and also echo the signed token for
+`Authorization: Bearer`:
+
+```sh
+PLANNER=$(curl -s -X POST localhost:8787/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"user": "demo-planner"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+APPROVER=$(curl -s -X POST localhost:8787/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"user": "demo-approver"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+
+# planner: evaluate, persist, propose
+curl -s -X POST localhost:8787/api/whatif -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' \
+  -d '{"changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+curl -s -X POST localhost:8787/api/scenarios -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "PC-23 slips", "changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+curl -s -X POST localhost:8787/api/proposals -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' -d '{"title": "Accept the slip", "scenario_id": "SCN-1"}'
+
+# approver: apply (a viewer or planner attempting this gets a 403)
+curl -s -X POST localhost:8787/api/proposals/PRP-1/apply -H "Authorization: Bearer $APPROVER"
+curl -s localhost:8787/api/proposals/PRP-1 -H "Authorization: Bearer $APPROVER"   # → applied
+curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVER"
+```
+
+## Related documents
+
+- `docs/prd.md` — product requirements and capability list (C1–C11)
+- `docs/scheduling.md` — scheduling conventions and an executable worked example
+- `docs/ui-decisions.md` — shared visual foundations and status vocabulary
+- `docs/adr/001-python-on-workers.md` — Python-on-Workers decision, spike evidence, outstanding live checks, per-component TypeScript fallbacks
+- `docs/adr/002-change-control.md` — scenarios, proposals, apply pipeline, roles
+- `docs/prompt-history.md` — development prompt history (assignment requirement)
