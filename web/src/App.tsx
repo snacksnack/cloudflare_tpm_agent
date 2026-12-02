@@ -78,7 +78,13 @@ export default function App() {
           </button>
         </div>
       </header>
-      <Chat user={user} onSessionLost={handleSessionLost} />
+      {/* Keyed by identity: chat state (transcript, evidence inspector,
+          echoed follow-up context) must never survive a session boundary
+          into another user's session. Today Chat also unmounts while the
+          login screen shows; the key keeps the guarantee even if a future
+          layout renders Chat across a session change. Pinned by
+          App.test.tsx. */}
+      <Chat key={user.id} user={user} onSessionLost={handleSessionLost} />
     </div>
   );
 }
