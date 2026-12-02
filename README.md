@@ -38,7 +38,7 @@ uv run pywrangler dev --config wrangler.offline.jsonc
 ADMIN_TOKEN=pick-a-local-token uv run python scripts/seed.py
 ```
 
-Open http://localhost:8787 and sign in as **demo-planner** (see
+Open http://localhost:8787 and sign in as **Demo Planner** (see
 [Demo authentication](#demo-authentication)). The first `pywrangler dev` run
 downloads the Pyodide toolchain; later starts are fast.
 
@@ -60,7 +60,7 @@ real to find. Re-run `scripts/seed.py` any time to reset to the same state
 A reproducible end-to-end loop in the UI. The same loop by curl is in
 [`docs/architecture.md`](docs/architecture.md#end-to-end-flow-by-curl).
 
-1. **Ask a question.** Sign in as **demo-planner**. In **Chat**, ask
+1. **Ask a question.** Sign in as **Demo Planner**. In **Chat**, ask
    *"What's the status of the fleet telemetry epic?"* The answer cites
    record ids; clicking a citation opens the record in the evidence panel,
    which shows the deterministic facts separately from the prose. The
@@ -70,15 +70,16 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
 2. **Simulate a slip.** Ask *"If PC-23 slips 10 working days, what moves?"*
    The engine evaluates the what-if and the answer summarizes the impact
    with citations.
-3. **Review the diff.** Open **Scenarios**, add the same change (story
-   `PC-23`, finish delay, 10 working days), and evaluate. The comparison
-   shows milestone movement, stories entering or leaving the critical path,
-   and per-story calendar-day deltas; an absorbed change says so explicitly.
-4. **Propose.** Save the evaluated change set as a scenario and raise it as
-   a proposal. The proposal records the exact change set, the resolved
-   old → new mutations, the computed impact, and the state revision it was
-   evaluated against.
-5. **Approve.** Log out and sign in as **demo-approver**. In **Proposals**,
+3. **Review the diff.** Open **Scenarios**, add the same change in the
+   builder (story `PC-23`, finish delay, 10 working days) and **Evaluate
+   what-if**. The baseline-vs-scenario comparison shows milestone movement,
+   stories entering or leaving the critical path, and per-story
+   calendar-day deltas; an absorbed change says so explicitly.
+4. **Propose.** Use **Save as scenario**, then **Propose this change set**.
+   The proposal records the exact change set, the resolved old → new
+   mutations, the computed impact, and the state revision it was evaluated
+   against.
+5. **Approve.** Log out and sign in as **Demo Approver**. In **Proposals**,
    review the resolved mutations and stored impact, then **Approve &
    apply** — this runs the apply Workflow (validate → snapshot → apply) to
    its terminal state. (Try the same button as demo-planner first: the
