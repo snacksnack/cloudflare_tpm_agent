@@ -21,9 +21,13 @@ Pipeline for one chat turn:
    answer from the evidence alone, citing record ids. Without an AI
    binding, `render_deterministic` produces a labeled fallback narration
    from the same evidence, so local dev answers C1-C11 grounded.
-3. `validate_narration` checks the model's output: every `[ID]` citation
-   must name a record in the evidence and at least one citation must be
-   present. Invalid output is discarded for the deterministic rendering.
+3. `validate_narration` checks the model's output against the evidence
+   itself, because citation validity alone is not factual grounding: every
+   `[ID]` citation must name a record in the evidence, at least one
+   citation must be present, every ISO date and standalone number stated
+   must appear in the evidence (no model arithmetic, no reformatted
+   dates), and an incomplete or lower-bound forecast must be caveated.
+   Invalid output is discarded for the deterministic rendering.
 
 Trust boundaries:
 
@@ -78,6 +82,7 @@ INTENTS = (
     "risks",            # C9
     "forecast",         # C10
     "status_report",    # C11
+    "mutation",         # a direct edit request: refused or redirected
     "unknown",
 )
 
@@ -216,10 +221,13 @@ def _working_days_between(start_iso, end_iso):
 
 
 def _context_from_conversation(conversation):
-    """Most recent assistant-turn context: entities and the last evaluated
-    change set. The conversation is client-supplied (the echo of our own
-    responses), so every field is re-validated before use."""
-    entities, changes = [], None
+    """Most recent assistant-turn context: entities, plus the last evaluated
+    change set together with the state revision it was evaluated against.
+    The conversation is client-supplied (the echo of our own responses), so
+    every field is re-validated before use and the change set is only
+    trusted as *input*: it goes back through normalize_changes, and its
+    revision must still match the store's before it can seed a proposal."""
+    entities, changes, changes_revision = [], None, None
     for turn in reversed(conversation or []):
         if not isinstance(turn, dict):
             continue
@@ -230,9 +238,11 @@ def _context_from_conversation(conversation):
             entities = [e for e in context["entities"] if isinstance(e, str)]
         if changes is None and isinstance(context.get("changes"), dict):
             changes = context["changes"]
+            revision = context.get("state_revision")
+            changes_revision = revision if isinstance(revision, int) else None
         if entities and changes is not None:
             break
-    return entities, changes
+    return entities, changes, changes_revision
 
 
 def _resolve_references(db, message, conversation):
@@ -290,7 +300,7 @@ def _resolve_references(db, message, conversation):
             return [top["key"]], results, "fuzzy"
         return [], results, "fuzzy"
 
-    context_entities, _ = _context_from_conversation(conversation)
+    context_entities, _, _ = _context_from_conversation(conversation)
     valid = [k for k in context_entities if program_store.get_entity(db, k)]
     if valid:
         return valid, [], "context"
@@ -312,9 +322,19 @@ def _wants_context(message, keys):
 
 
 def route_intent(message):
-    """Deterministic keyword routing to a PRD capability. Returns intent."""
+    """Deterministic keyword routing to a PRD capability. Returns intent.
+
+    Order matters: explicit report/propose/what-if phrasings win, then
+    direct-edit requests are intercepted (chat never edits; they are refused
+    or redirected to the what-if/proposal flow), then the read intents. A
+    message matching nothing routes to "unknown", which either resolves an
+    entity or refuses - it never silently lands on a different capability.
+    """
     m = _norm(message)
-    if re.search(r"\b(status report|exec status|weekly (status|summary|report)|draft .*status)\b", m):
+    if re.search(
+        r"\b(status report|exec status|weekly (status|summary|report)"
+        r"|draft .*status|summar(y|ize).*\bweek|exec (summary|update))\b", m
+    ):
         return "status_report"
     if re.search(r"\b(apply|propose|create)\b.*\b(change|proposal|that|it)\b", m) or re.search(
         r"\bmake (that|this|it) a proposal\b", m
@@ -322,15 +342,36 @@ def route_intent(message):
         return "propose"
     if re.search(r"\bwhat if\b|\bif\b.*\b(slip|slips|slipped|delay|delayed|moves?|takes|needs|grows)\b|\bwhat moves\b", m):
         return "whatif"
-    if re.search(r"\b(at risk|risks?|risky)\b", m):
+    if re.search(
+        r"\b(mark|rename|reassign|unassign|delete|remove|close|reopen|cancel)\b", m
+    ) or re.search(
+        r"\b(set|change|update|edit|move|push|bump)\b.*"
+        r"\b(status|assignee|owner|due date|target date|estimate|priority"
+        r"|sprint)\b", m
+    ) or re.search(
+        r"\b(set|move|mark|flag)\b.*\b(to|as)\s+"
+        r"(done|blocked|backlog|in[ _-]?progress|in[ _-]?review)\b", m
+    ):
+        return "mutation"
+    if re.search(
+        r"\b(at risk|risks?|risky|overloaded|overcommitted|workload"
+        r"|on (his|her|their) plate|bandwidth|spread too thin)\b", m
+    ):
         return "risks"
     if re.search(r"\b(critical path|slack|slip without)\b", m):
         return "critical_path"
-    if re.search(r"\b(forecast|on track|projected|milestone|hit the (date|target)|land (by|on))\b", m):
+    if re.search(
+        r"\b(forecast|on track|on schedule|on time|projected|milestone"
+        r"|hit the (date|target)|make the (date|deadline|milestone)"
+        r"|land (by|on)|still make)\b", m
+    ):
         return "forecast"
     if re.search(r"\b(what( has|'s| has been)? changed|history|audit|changelog|who changed)\b", m):
         return "history"
-    if re.search(r"\b(block(s|ed|ing)?|depends? on|dependenc|waiting on|downstream|upstream)\b", m):
+    if re.search(
+        r"\b(block(s|ed|ing)?|depends? on|dependenc|waiting on|waits on"
+        r"|downstream|upstream|stuck|holding up|held up)\b", m
+    ):
         return "dependencies"
     if re.search(r"\b(when (did|will)|start(ed)?|finish|due|timeline|elapsed|estimate[sd]?\b|eta)\b", m):
         return "timeline"
@@ -338,7 +379,10 @@ def route_intent(message):
         if re.search(r"\b(program|portfolio|everything|overall)\b", m):
             return "program_status"
         return "entity_status"
-    if re.search(r"\b(who (owns|is on|works)|owner|assignee|assigned|find|which (story|epic|ticket)|about)\b", m):
+    if re.search(
+        r"\b(who (owns|is on|works)|owner|assignee|assigned|find"
+        r"|which (story|epic|ticket)|tell me about|about)\b", m
+    ):
         return "lookup"
     return "unknown"
 
@@ -669,6 +713,10 @@ def _result(intent, message, as_of, revision, known_ids, evidence=None,
             "intent": intent,
             "entities": entities or [],
             "changes": changes,
+            # The revision the changes were evaluated against. A later
+            # "apply that change" is honored only while this still matches
+            # the store (checked server-side in gather).
+            "state_revision": revision,
         },
     }
 
@@ -747,12 +795,23 @@ def gather(db, message, conversation=None, as_of=None):
     if intent == "status_report":
         schedule = _schedule(db, as_of_date)
         since = (date.fromisoformat(as_of_date) - timedelta(days=7)).isoformat()
+        recent = program_store.history(db, since=since, limit=50)
+        risks = _risk_scan(db, as_of_date, schedule)
         evidence = {
             "program": _program_overview(db),
-            "recent_history": program_store.history(db, since=since, limit=50),
-            "risks": _risk_scan(db, as_of_date, schedule),
+            "recent_history": recent,
+            "risks": risks,
             "milestones": schedule["milestones"],
             "week_covered_since": since,
+            # Counts are evidence too: narration may only state numbers the
+            # evidence carries, never derive its own.
+            "counts": {
+                "recent_events": len(recent),
+                "unestimated": len(risks["unestimated"]),
+                "stale_in_progress": len(risks["stale_in_progress"]),
+                "overdue": len(risks["overdue"]),
+                "blocked": len(risks["blocked"]),
+            },
         }
         return result(
             intent, evidence=evidence,
@@ -765,7 +824,7 @@ def gather(db, message, conversation=None, as_of=None):
 
     keys, candidates, source = _resolve_references(db, message, conversation)
     if not keys and _wants_context(message, keys):
-        context_entities, _ = _context_from_conversation(conversation)
+        context_entities, _, _ = _context_from_conversation(conversation)
         keys = [k for k in context_entities if program_store.get_entity(db, k)]
         source = "context" if keys else source
 
@@ -800,6 +859,46 @@ def gather(db, message, conversation=None, as_of=None):
                     " or team member in the program data."
                 )
             },
+        )
+
+    if intent == "mutation":
+        changes = None
+        if keys:
+            changes, _ = parse_change_request(message, keys[0], as_of_date)
+        if changes is not None:
+            return result(
+                intent,
+                clarification={
+                    "question": (
+                        "I can't edit program data directly. I can evaluate"
+                        " this as a what-if (say 'what if ...'), or - with"
+                        " the planner role - raise it as a proposal for an"
+                        " approver to review (say 'propose ...'). Nothing"
+                        " changes until an approver applies the proposal."
+                    ),
+                    "options": [
+                        {"label": "Evaluate as a what-if", "changes": changes},
+                        {
+                            "label": "Create a proposal (planner role)",
+                            "changes": changes,
+                        },
+                    ],
+                },
+                entities=keys,
+            )
+        return result(
+            intent,
+            refusal={
+                "reason": (
+                    "chat is read-only: it cannot mark work done, reassign,"
+                    " delete, or otherwise edit records. The supported"
+                    " schedule changes - finish delays, added effort,"
+                    " due/target date moves, and remaining-effort overrides"
+                    " - can be evaluated as what-ifs and raised as proposals"
+                    " for approver review."
+                )
+            },
+            entities=keys,
         )
 
     if intent == "history":
@@ -843,12 +942,31 @@ def gather(db, message, conversation=None, as_of=None):
             ),
         )
     if intent == "propose":
-        _, prior_changes = _context_from_conversation(conversation)
+        _, prior_changes, prior_revision = _context_from_conversation(conversation)
         changes = None
         if keys:
             parsed, _ = parse_change_request(message, keys[0], as_of_date)
             changes = parsed
-        if changes is None:
+        if changes is None and prior_changes is not None:
+            # "Apply that change" must reference the exact change set the
+            # user saw evaluated. The echoed set is untrusted input: it is
+            # re-normalized against the current store below, and it must
+            # still be anchored to the revision it was evaluated at -
+            # wording alone never authorizes proposing against moved state.
+            if prior_revision != revision:
+                return result(
+                    intent,
+                    clarification={
+                        "question": (
+                            "The program changed since that what-if was"
+                            f" evaluated (state revision {prior_revision} ->"
+                            f" {revision}), so its impact may no longer"
+                            " hold. Re-run the what-if and then propose from"
+                            " the fresh result."
+                        ),
+                        "options": [],
+                    },
+                )
             changes = prior_changes
         if changes is None:
             return result(
@@ -949,8 +1067,11 @@ SYSTEM_PROMPT = (
     " facts available.\n"
     "Rules:\n"
     "1. Answer ONLY from the evidence. Never invent records, dates, or"
-    " numbers; never do your own date arithmetic - the computed values are"
-    " already in the evidence.\n"
+    " numbers; never do your own date or number arithmetic - the computed"
+    " values are already in the evidence. Copy dates exactly as the evidence"
+    " spells them (ISO YYYY-MM-DD, never 'December 21') and copy numbers"
+    " verbatim. Your answer is checked against the evidence and discarded"
+    " if any date or number does not appear there.\n"
     "2. Cite the record id in square brackets, like [PC-23], for every fact"
     " you state. Only ids present in the evidence may be cited.\n"
     "3. Evidence fields named 'assumptions', 'reasons', 'completeness',"
@@ -983,17 +1104,125 @@ def narration_messages(gathered):
     ]
 
 
-def validate_narration(text, citation_ids):
-    """Validate model output against the evidence. Returns (ok, detail)."""
+_ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_DATETIME_STRIP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T[\d:]+Z?)?\b")
+_RECORD_KEY_RE = re.compile(r"\b[A-Za-z]+-\d+\b")
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9.-])\d+(?:\.\d+)?")
+_WORDY_DATE_RE = re.compile(
+    r"(?i)\b(" + "|".join(_MONTHS) + r")\.?\s+\d{1,2}\b"
+)
+
+# Words that count as stating a forecast caveat. The deterministic rendering
+# always uses one of them; model output claiming certainty over an
+# incomplete forecast is rejected.
+CAVEAT_MARKERS = (
+    "incomplete", "lower bound", "unknown", "assumption", "no full forecast",
+)
+
+
+def _evidence_facts(evidence):
+    """Dates and numbers stated by the evidence, as string sets. Numbers are
+    collected from values and from prose (so echoed evidence notes pass);
+    signed values also contribute their absolute form ('+3 days' for a
+    slip_days of -3 or 3)."""
+    blob = json.dumps(evidence)
+    dates = set(_ISO_DATE_RE.findall(blob))
+    numbers = set()
+    for match in re.findall(r"-?\d+(?:\.\d+)?", blob):
+        unsigned = match.lstrip("-")
+        numbers.add(unsigned)
+        if unsigned.endswith(".0"):
+            numbers.add(unsigned[:-2])
+    return dates, numbers
+
+
+def _requires_caveat(gathered):
+    """True when the evidence the answer rests on carries an incomplete or
+    lower-bound forecast, so the narration must say so (PRD: labeled lower
+    bounds, never silent certainty)."""
+
+    def flagged(entry):
+        return bool(entry) and (
+            entry.get("completeness") not in (None, "complete")
+            or entry.get("known_work_is_lower_bound")
+        )
+
+    intent = gathered["intent"]
+    ev = gathered["evidence"]
+    if intent == "timeline":
+        return flagged(ev.get("forecast"))
+    if intent in ("forecast", "status_report"):
+        return any(flagged(m) for m in (ev.get("milestones") or {}).values())
+    if intent in ("whatif", "propose"):
+        diff = ev.get("diff") or {}
+        changed = list((diff.get("items") or {}).values()) + list(
+            (diff.get("milestones") or {}).values()
+        )
+        return any("completeness" in c for c in changed)
+    return False
+
+
+def validate_narration(text, gathered):
+    """Validate narration against the evidence. Returns (ok, detail).
+
+    Citation validity alone is not factual grounding - a narration can cite
+    a real record while inventing its dates or numbers - so beyond citation
+    ids this checks the facts themselves:
+      - every ISO date stated must appear in the evidence, and dates must be
+        ISO (a 'December 21' the model reformatted or invented is refused);
+      - every standalone number stated (estimates, percentages, deltas,
+        slack days) must appear in the evidence - the model may not do its
+        own arithmetic;
+      - when the evidence's forecast is incomplete or a lower bound, the
+        narration must say so.
+    Rejected narration is replaced by the deterministic rendering of the
+    same evidence, which satisfies these rules by construction."""
     if not isinstance(text, str) or not text.strip():
         return False, "empty narration"
     cited = set(_CITATION_RE.findall(text))
-    allowed = set(citation_ids)
+    allowed = set(gathered["citation_ids"])
     unknown = sorted(cited - allowed)
     if unknown:
         return False, f"narration cited ids absent from evidence: {unknown}"
     if allowed and not cited:
         return False, "narration carried no citations"
+
+    evidence_dates, evidence_numbers = _evidence_facts(gathered["evidence"])
+    stated_dates = set(_ISO_DATE_RE.findall(text))
+    bad_dates = sorted(stated_dates - evidence_dates)
+    if bad_dates:
+        return False, f"narration stated dates absent from evidence: {bad_dates}"
+    if _WORDY_DATE_RE.search(text):
+        return False, (
+            "narration used a non-ISO date, which cannot be checked against"
+            " the evidence"
+        )
+
+    # Strip datetimes, citations, and record keys, then audit the numbers.
+    stripped = _DATETIME_STRIP_RE.sub(" ", text)
+    stripped = _CITATION_RE.sub(" ", stripped)
+    stripped = _RECORD_KEY_RE.sub(" ", stripped)
+    bad_numbers = sorted(
+        {
+            token
+            for token in _NUMBER_TOKEN_RE.findall(stripped)
+            if token not in evidence_numbers
+            and (token.rstrip("0").rstrip(".") if "." in token else token)
+            not in evidence_numbers
+        }
+    )
+    if bad_numbers:
+        return False, (
+            f"narration stated numbers absent from evidence: {bad_numbers}"
+        )
+
+    if _requires_caveat(gathered) and not any(
+        marker in text.lower() for marker in CAVEAT_MARKERS
+    ):
+        return False, (
+            "evidence carries an incomplete or lower-bound forecast but the"
+            " narration states no caveat"
+        )
     return True, None
 
 
@@ -1139,6 +1368,10 @@ def render_deterministic(gathered):
         for note in diff.get("notes", []):
             lines.append(f"Note on [{note['key']}]: {note['detail']}.")
         proposal = ev.get("proposal")
+        if intent == "propose":
+            lines.append(
+                "Proposed change set: " + json.dumps(ev["changes"], sort_keys=True)
+            )
         if proposal:
             lines.append(
                 f"Created proposal [{proposal['id']}] '{proposal['title']}'"
@@ -1251,7 +1484,7 @@ def render_deterministic(gathered):
                 f" done, status {epic['status']}."
             )
         lines.append(f"Changes since {ev['week_covered_since']}:"
-                     f" {len(ev['recent_history'])} recorded events.")
+                     f" {ev['counts']['recent_events']} recorded events.")
         for mid, entry in ev["milestones"].items():
             caveats = _caveat_lines(entry)
             lines.append(
@@ -1271,12 +1504,13 @@ def render_deterministic(gathered):
                 + ("; " + "; ".join(caveats) if caveats else "")
             )
         risks = ev["risks"]
+        counts = ev["counts"]
         lines.append(
             "Risks: "
-            f"{len(risks['unestimated'])} unestimated, "
-            f"{len(risks['stale_in_progress'])} stale, "
-            f"{len(risks['overdue'])} overdue, "
-            f"{len(risks['blocked'])} blocked ("
+            f"{counts['unestimated']} unestimated, "
+            f"{counts['stale_in_progress']} stale, "
+            f"{counts['overdue']} overdue, "
+            f"{counts['blocked']} blocked ("
             + ", ".join(
                 f"[{i['key']}]"
                 for group in ("unestimated", "stale_in_progress", "overdue", "blocked")

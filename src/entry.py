@@ -706,7 +706,7 @@ class Default(WorkerEntrypoint):
                 "fallback_reason": f"Workers AI call failed: {exc}",
             }
         text = result.get("response") if isinstance(result, dict) else None
-        ok, detail = chat.validate_narration(text, gathered["citation_ids"])
+        ok, detail = chat.validate_narration(text, gathered)
         if not ok:
             return chat.render_deterministic(gathered), {
                 "narrator": "deterministic",

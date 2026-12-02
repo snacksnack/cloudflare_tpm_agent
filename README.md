@@ -120,13 +120,18 @@ structured 503 under the offline config).
 intent routing, reference resolution (explicit keys, fuzzy text, follow-ups),
 and every date/number are deterministic code; Llama 3.3 on Workers AI, routed
 through AI Gateway (`LLAMA_MODEL` / `AI_GATEWAY_ID` vars in `wrangler.jsonc`),
-only narrates from the returned evidence, citing record ids. Narration that
-cites ids absent from the evidence is discarded for a deterministic rendering
-of the same evidence; under the offline config that rendering answers
-directly, labeled in `model.narrator`. Empty evidence yields a refusal, and
-ambiguous schedule changes ("PC-23 takes another week") come back as a
-clarification keeping finish delays, added effort, target-date moves, and
-remaining-effort overrides distinct.
+only narrates from the returned evidence, citing record ids. Citation
+validity alone is not factual grounding, so narration is checked against the
+evidence itself: a cited id must exist in it, every ISO date and standalone
+number stated must appear in it (no model arithmetic, no reformatted dates),
+and an incomplete or lower-bound forecast must be caveated; anything else is
+discarded for a deterministic rendering of the same evidence. Under the
+offline config that rendering answers directly, labeled in `model.narrator`.
+Empty evidence yields a refusal; direct edit requests ("mark PC-23 done")
+are refused or redirected to the what-if/proposal flow; and ambiguous
+schedule changes ("PC-23 takes another week") come back as a clarification
+keeping finish delays, added effort, target-date moves, and remaining-effort
+overrides distinct.
 
 ```sh
 curl -s -X POST localhost:8787/api/chat -H "Authorization: Bearer $VIEWER" \
@@ -142,7 +147,11 @@ assumptions, so the deferred Slack surface can POST the same body. The model
 never writes state: the only write a chat turn can trigger is proposal
 creation (planner role, checked in the Worker and the Durable Object),
 performed from a change set parsed and validated before the model runs;
-applying stays on the approver-only proposal route.
+applying stays on the approver-only proposal route. "Apply that change"
+references the exact change set last evaluated: the echoed context is
+re-normalized server-side and must carry the state revision it was evaluated
+at - if the program has moved since, the copilot asks for a fresh what-if
+instead of proposing against changed state.
 
 ## Tests
 

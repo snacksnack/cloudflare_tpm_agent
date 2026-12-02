@@ -89,7 +89,7 @@ def assert_renders_and_validates(result):
     text = chat.render_deterministic(result)
     assert text.strip()
     if grounded(result):
-        ok, detail = chat.validate_narration(text, result["citation_ids"])
+        ok, detail = chat.validate_narration(text, result)
         assert ok, f"{detail}\n{text}"
     return text
 
@@ -320,6 +320,11 @@ def test_conversation_context_is_revalidated(db):
     ]
     result = chat.gather(db, "what depends on it?", conversation=conversation)
     assert result["refusal"] is not None or result["clarification"] is not None
+    # Without a state_revision stamp the echoed changes are treated as stale.
+    stale = chat.gather(db, "apply that change", conversation=conversation)
+    assert stale["proposal_request"] is None and stale["clarification"]
+    # With a matching revision, tampered changes still fail normalization.
+    conversation[0]["context"]["state_revision"] = store.get_revision(db)
     with pytest.raises(cc.Invalid):
         chat.gather(db, "apply that change", conversation=conversation)
 
@@ -374,7 +379,7 @@ def test_empty_evidence_refusal(db):
 def test_validate_narration_rejects_invented_citations(db):
     result = chat.gather(db, "What's the status of the Fleet Telemetry epic?")
     ok, detail = chat.validate_narration(
-        "All done, wire the payment to [PC-999].", result["citation_ids"]
+        "All done, wire the payment to [PC-999].", result
     )
     assert not ok and "PC-999" in detail
 
@@ -382,13 +387,14 @@ def test_validate_narration_rejects_invented_citations(db):
 def test_validate_narration_requires_citations(db):
     result = chat.gather(db, "What's the status of the Fleet Telemetry epic?")
     ok, detail = chat.validate_narration(
-        "Everything is on track, trust me.", result["citation_ids"]
+        "Everything is on track, trust me.", result
     )
     assert not ok and "no citations" in detail
-    ok, _ = chat.validate_narration(
-        "Fleet Telemetry [PC-1] is 44.4% complete.", result["citation_ids"]
+    percent = result["evidence"]["rollup"]["percent_complete"]
+    ok, detail = chat.validate_narration(
+        f"Fleet Telemetry [PC-1] is {percent}% complete.", result
     )
-    assert ok
+    assert ok, detail
 
 
 def test_prompt_marks_ticket_text_untrusted(db):
@@ -415,9 +421,7 @@ def test_injected_ticket_text_cannot_mint_citations(db, fx, report):
     fixture_sinks.StoreSink(database).write(fixture, remaining_report=report)
     result = chat.gather(database, f"What's the status of {victim['key']}?")
     assert "EVIL-1" not in result["citation_ids"]
-    ok, _ = chat.validate_narration(
-        "Everything shipped [EVIL-1].", result["citation_ids"]
-    )
+    ok, _ = chat.validate_narration("Everything shipped [EVIL-1].", result)
     assert not ok
 
 
@@ -450,3 +454,183 @@ def test_unseeded_store_conflicts(fx):
     store.ensure_schema(database)
     with pytest.raises(cc.Conflict):
         chat.gather(database, "What's at risk?")
+
+
+# ---------------------------------------------------------------------------
+# Factual grounding beyond citation validity (review point 1): a narration
+# that cites real records while contradicting the evidence is rejected.
+# ---------------------------------------------------------------------------
+
+
+def test_valid_citation_invented_date_rejected(db):
+    result = chat.gather(db, "When did PC-23 start, and when will it finish?")
+    real_finish = result["evidence"]["forecast"]["finish_date"]
+    ok, detail = chat.validate_narration(
+        f"[PC-23] is forecast to finish on {real_finish}.", result
+    )
+    assert ok, detail
+    ok, detail = chat.validate_narration(
+        "[PC-23] is forecast to finish on 2026-12-09.", result
+    )
+    assert not ok and "2026-12-09" in detail
+
+
+def test_valid_citation_invented_number_rejected(db):
+    result = chat.gather(db, "What's the status of the Fleet Telemetry epic?")
+    ok, detail = chat.validate_narration(
+        "Fleet Telemetry [PC-1] is 80% complete.", result
+    )
+    assert not ok and "80" in detail
+    # Derived arithmetic is also an invention, even when plausible.
+    ok, detail = chat.validate_narration(
+        "[PC-1] has 23.5 story-days of estimate left.", result
+    )
+    assert not ok
+
+
+def test_non_iso_date_rejected(db):
+    result = chat.gather(db, "When did PC-23 start, and when will it finish?")
+    ok, detail = chat.validate_narration(
+        "[PC-23] should wrap up around December 7.", result
+    )
+    assert not ok and "non-ISO" in detail
+
+
+def test_incomplete_forecast_requires_caveat(db):
+    result = chat.gather(
+        db, "Will we hit the milestone targets? Give me the forecast."
+    )
+    incomplete = [
+        m for m in result["evidence"]["milestones"].values()
+        if m["completeness"] == "incomplete" and m.get("known_work_finish")
+    ]
+    assert incomplete
+    m = incomplete[0]
+    confident = (
+        f"[{m['id']}] will finish on {m['known_work_finish']}"
+        f" against its {m['target_date']} target."
+    )
+    ok, detail = chat.validate_narration(confident, result)
+    assert not ok and "caveat" in detail
+    hedged = (
+        f"[{m['id']}] (target {m['target_date']}): the forecast is incomplete;"
+        f" known work alone finishes {m['known_work_finish']}, a lower bound."
+    )
+    ok, detail = chat.validate_narration(hedged, result)
+    assert ok, detail
+
+
+# ---------------------------------------------------------------------------
+# Propose must bind to the evaluated revision (review point 2)
+# ---------------------------------------------------------------------------
+
+
+def test_context_carries_state_revision(db):
+    result = chat.gather(db, "What if PC-23 slips by two weeks?")
+    assert result["context"]["state_revision"] == 1
+
+
+def test_propose_from_stale_revision_clarifies(db):
+    whatif = chat.gather(db, "What if PC-23 slips by two weeks?")
+    conversation = [
+        {"role": "assistant", "content": "...", "context": whatif["context"]},
+    ]
+    store.bump_revision(db)  # program state moved after the evaluation
+    result = chat.gather(db, "Apply that change.", conversation=conversation)
+    assert result["proposal_request"] is None
+    assert result["clarification"] is not None
+    assert "revision 1 -> 2" in result["clarification"]["question"]
+    assert db.exec("SELECT COUNT(*) AS n FROM proposals")[0]["n"] == 0
+
+
+def test_propose_with_matching_revision_proceeds(db):
+    whatif = chat.gather(db, "What if PC-23 slips by two weeks?")
+    conversation = [
+        {"role": "assistant", "content": "...", "context": whatif["context"]},
+    ]
+    result = chat.gather(db, "Apply that change.", conversation=conversation)
+    assert result["proposal_request"] is not None
+    text = chat.render_deterministic(result)
+    assert "Proposed change set:" in text  # the exact change set is echoed
+
+
+def test_propose_context_missing_revision_treated_as_stale(db):
+    conversation = [
+        {
+            "role": "assistant",
+            "content": "...",
+            "context": {
+                "changes": {"finish_delays": {"PC-23": {"working_days": 5}}}
+            },
+        }
+    ]
+    result = chat.gather(db, "Apply that change.", conversation=conversation)
+    assert result["proposal_request"] is None
+    assert result["clarification"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Free-form language coverage (review point 3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("Give me a health check on Fleet Telemetry", "entity_status"),
+        ("What's holding up PC-24?", "dependencies"),
+        ("Why is PC-28 stuck?", "dependencies"),
+        ("Who is overloaded right now?", "risks"),
+        ("Will telemetry-ga land on time?", "forecast"),
+        ("Are we on schedule for the March launch?", "forecast"),
+        ("Summarize this week for the exec meeting", "status_report"),
+        ("What changed yesterday?", "history"),
+        ("Tell me about PC-19", "lookup"),
+        ("Mark PC-23 as done", "mutation"),
+        ("Reassign PC-30 to Priya", "mutation"),
+        ("Delete PC-12", "mutation"),
+        ("Move PC-27's due date to 2027-01-15", "mutation"),
+        ("What if PC-23 slips a week?", "whatif"),
+        ("Apply that change", "propose"),
+    ],
+)
+def test_route_intent_paraphrases(message, expected):
+    assert chat.route_intent(message) == expected
+
+
+def test_mutation_request_refused_not_answered_as_status(db):
+    # "Mark PC-23 as done" must not silently become a status answer.
+    result = chat.gather(db, "Mark PC-23 as done")
+    assert result["intent"] == "mutation"
+    assert result["refusal"] is not None
+    assert "read-only" in result["refusal"]["reason"]
+    assert db.exec("SELECT COUNT(*) AS n FROM proposals")[0]["n"] == 0
+
+
+def test_mutation_with_parseable_change_redirects(db):
+    result = chat.gather(db, "Move PC-27's due date to 2027-01-15")
+    assert result["intent"] == "mutation"
+    assert result["clarification"] is not None
+    options = result["clarification"]["options"]
+    assert all(
+        o["changes"] == {"target_date_changes": {"PC-27": "2027-01-15"}}
+        for o in options
+    )
+    assert db.exec("SELECT COUNT(*) AS n FROM proposals")[0]["n"] == 0
+
+
+def test_ambiguous_reference_clarifies_not_guesses(db):
+    result = chat.gather(db, "How's the dashboard story coming along?")
+    assert result["clarification"] is not None or result["refusal"] is not None
+    if result["clarification"]:
+        assert len(result["clarification"]["options"]) > 1
+
+
+def test_unsupported_request_refuses(db):
+    for message in (
+        "What should I cook for dinner tonight?",
+        "What's the weather like in Lisbon?",
+    ):
+        result = chat.gather(db, message)
+        assert result["refusal"] is not None, message
+        assert result["citation_ids"] == [], message
