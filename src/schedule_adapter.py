@@ -69,10 +69,27 @@ def engine_inputs_from_db(db, as_of_date, remaining_overrides=None):
     """Build scheduler.schedule_program inputs from the program store.
 
     remaining_overrides: {story_key: remaining_minutes} - explicit remaining
-    effort (RC1-707/708 supply these for in-progress work). An override is
-    authoritative and is never recomputed from the estimate.
+    effort. An override is authoritative and is never recomputed from the
+    estimate.
+
+    Explicit remaining effort is resolved in precedence order, and each work
+    item records its provenance in remaining_source:
+      "override"         - the remaining_overrides argument (strongest)
+      "owner_report"     - the remaining_reports table (seeded from
+                           remaining_fixtures; RC1-707 proposals will update
+                           it with an audited history trail)
+      "done"             - completed work: zero remaining
+      "estimate_default" - backlog defaulted to the total estimate (recorded
+                           as an assumption)
+      None               - unknown: never guessed from elapsed time
     """
     remaining_overrides = remaining_overrides or {}
+    owner_reports = {
+        row["story_key"]: row["remaining_minutes"]
+        for row in db.exec(
+            "SELECT story_key, remaining_minutes FROM remaining_reports"
+        )
+    }
 
     story_rows = db.exec(
         "SELECT key, assignee_id, status, estimate_days, priority,"
@@ -98,13 +115,20 @@ def engine_inputs_from_db(db, as_of_date, remaining_overrides=None):
         remaining_is_assumed = False
         if key in remaining_overrides:
             remaining_minutes = remaining_overrides[key]
+            remaining_source = "override"
         elif status == "done":
             remaining_minutes = 0
+            remaining_source = "done"
+        elif key in owner_reports:
+            remaining_minutes = owner_reports[key]
+            remaining_source = "owner_report"
         elif status == "backlog":
             remaining_minutes = estimate_minutes  # may be None: stays unknown
             remaining_is_assumed = estimate_minutes is not None
+            remaining_source = "estimate_default" if remaining_is_assumed else None
         else:
             remaining_minutes = None  # explicit remaining required
+            remaining_source = None
         work_items.append(
             {
                 "key": key,
@@ -113,6 +137,7 @@ def engine_inputs_from_db(db, as_of_date, remaining_overrides=None):
                 "estimate_minutes": estimate_minutes,
                 "remaining_minutes": remaining_minutes,
                 "remaining_is_assumed": remaining_is_assumed,
+                "remaining_source": remaining_source,
                 "external_blocker": (
                     status == "blocked" and key not in unresolved_blockers
                 ),

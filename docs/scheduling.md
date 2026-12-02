@@ -53,10 +53,35 @@ RC1-705's fixtures and schema store effort in days (`estimate_days`,
 `capacity_days`). Rather than regenerate them, the adapter performs one
 explicit conversion: `minutes = round(days * 480)`, always an int (Workers
 RPC turns `3.0` into `3`; see ADR-001). The fixtures and their golden digest
-are unchanged. Because the RC1-705 data carries no explicit remaining
-effort, every in-progress/in-review fixture story forecasts as `incomplete`
-until an override supplies one - that is the convention working as intended
-(and it feeds C9 risk surfacing), not a data bug.
+are unchanged.
+
+### Owner-reported remaining effort
+
+The convention forbids inferring remaining effort from elapsed time, and the
+RC1-705 program fixture carries none - so explicit values arrive the way
+they would in a real program: the owners report them. A second deterministic
+fixture (`src/remaining_fixtures.py`, hand-chosen constants with its own
+golden digest) supplies owner reports for seven of the nine active stories.
+They are seeded into the `remaining_reports` table (story, minutes,
+reported_by, reported_on) and merged by the adapter as explicit remaining
+effort with provenance `owner_report`; the `remaining_overrides` argument
+still outranks them, and every work item and result carries its
+`remaining_source` (`override` / `owner_report` / `done` /
+`estimate_default` / unknown).
+
+Two active stories are deliberately left unreported so uncertainty handling
+and C9 risk surfacing stay demonstrable on stock data: **PC-16** (the stale
+story - stale *and* unreported is the risk pair) and **PC-32** (the
+unestimated story). Their forecasts stay `incomplete`, their assignees'
+other forecasts carry `unknown_competing_work`, and Telemetry GA remains an
+explicitly labeled lower bound.
+
+With the reports, Marcus is unknown-free and the PRD's flagship what-if
+("if PC-23 slips a week, what moves?") forecasts end to end: a five-day slip
+is absorbed by his other started work (the diff shows nothing downstream
+moves, and why), while a ten-day slip pushes PC-24. RC1-707 will let
+proposals update `remaining_reports`, with each change appended to the
+history log for audit.
 
 ## Resource-constrained forecast
 

@@ -26,5 +26,10 @@ class StoreSink:
     def __init__(self, db):
         self.db = db
 
-    def write(self, fixture):
-        return program_store.seed(self.db, fixture)
+    def write(self, fixture, remaining_report=None):
+        result = program_store.seed(self.db, fixture)
+        if remaining_report is not None:
+            result.update(
+                program_store.seed_remaining_report(self.db, remaining_report)
+            )
+        return result

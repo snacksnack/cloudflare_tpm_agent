@@ -27,6 +27,7 @@ from pyodide.ffi import to_js as _to_js
 
 import program_fixtures
 import program_store
+import remaining_fixtures
 from fixture_sinks import StoreSink
 
 LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
@@ -80,8 +81,10 @@ class ProgramStateDO(DurableObject):
         self.db = DOSqlAdapter(ctx.storage.sql)
         program_store.ensure_schema(self.db)
 
-    async def seed(self, fixture):
-        return StoreSink(self.db).write(to_py(fixture))
+    async def seed(self, fixture, remaining_report=None):
+        return StoreSink(self.db).write(
+            to_py(fixture), remaining_report=to_py(remaining_report)
+        )
 
     async def reset(self):
         return program_store.reset_data(self.db)
@@ -201,14 +204,19 @@ class Default(WorkerEntrypoint):
         body = to_py(body) or {}
         if "fixture" in body:
             fixture = body["fixture"]
-        else:  # generate in-Worker; the bundled generator is identical
+            remaining_report = body.get("remaining_report")
+        else:  # generate in-Worker; the bundled generators are identical
+            reference_date = body.get(
+                "reference_date", program_fixtures.DEFAULT_REFERENCE_DATE
+            )
             fixture = program_fixtures.generate_program(
                 seed=body.get("seed", program_fixtures.DEFAULT_SEED),
-                reference_date=body.get(
-                    "reference_date", program_fixtures.DEFAULT_REFERENCE_DATE
-                ),
+                reference_date=reference_date,
             )
-        result = await self._do_stub().seed(fixture)
+            remaining_report = remaining_fixtures.generate_remaining_report(
+                reference_date=reference_date
+            )
+        result = await self._do_stub().seed(fixture, remaining_report)
         return Response.json(result)
 
     async def _admin_reset(self, request):

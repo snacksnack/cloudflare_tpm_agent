@@ -24,6 +24,7 @@ Input shape (plain dicts, Workers-RPC-safe):
           "estimate_minutes": int | None,     # total estimated effort
           "remaining_minutes": int | None,    # None = unknown, never assumed 0
           "remaining_is_assumed": bool,       # True when defaulted from estimate
+          "remaining_source": str | None,     # provenance, echoed to results
           "external_blocker": bool,           # blocked with no known resolution
           "started": bool,
           "priority": "P0".."P3" | None,
@@ -192,6 +193,7 @@ def schedule_program(inputs):
             "estimate_minutes": raw.get("estimate_minutes"),
             "remaining_minutes": raw.get("remaining_minutes"),
             "remaining_is_assumed": bool(raw.get("remaining_is_assumed")),
+            "remaining_source": raw.get("remaining_source"),
             "external_blocker": bool(raw.get("external_blocker")),
             "started": bool(raw.get("started")),
             "priority": raw.get("priority"),
@@ -423,6 +425,7 @@ def schedule_program(inputs):
             "assignee": item["assignee"],
             "status": item["status"],
             "remaining_minutes_input": item["remaining_minutes"],
+            "remaining_source": item["remaining_source"],
             "start_date": st["start_date"].isoformat() if st["start_date"] else None,
             "finish_date": finish.isoformat() if finish else None,
             "completeness": _BY_LEVEL[level.get(key, 0)],

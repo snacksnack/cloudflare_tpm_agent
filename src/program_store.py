@@ -91,6 +91,14 @@ SCHEMA_STATEMENTS = [
     "  ON history_events(entity_key, occurred_at)",
     "CREATE INDEX IF NOT EXISTS idx_history_time ON history_events(occurred_at)",
     "CREATE INDEX IF NOT EXISTS idx_stories_epic ON stories(epic_key)",
+    # Owner-reported remaining effort (RC1-706). Seeded from
+    # remaining_fixtures today; RC1-707 proposals will update it, with every
+    # change appended to history_events for audit.
+    "CREATE TABLE IF NOT EXISTS remaining_reports ("
+    "  story_key TEXT PRIMARY KEY REFERENCES stories(key),"
+    "  remaining_minutes INTEGER NOT NULL,"
+    "  reported_by TEXT NOT NULL REFERENCES team(id),"
+    "  reported_on TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS scenarios ("
     "  id TEXT PRIMARY KEY,"
     "  name TEXT NOT NULL,"
@@ -114,6 +122,7 @@ DATA_TABLES = [
     "proposals",
     "scenarios",
     "history_events",
+    "remaining_reports",
     "dependencies",
     "milestone_epics",
     "milestones",
@@ -243,6 +252,43 @@ def seed(db, fixture):
         db.exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, json.dumps(value))
 
     return {"seeded": True, **stats(db)}
+
+
+def seed_remaining_report(db, report):
+    """Replace all owner-reported remaining effort with the given report dict
+    (remaining_fixtures.generate_remaining_report shape). Run after seed():
+    seed() resets every data table, this one included. Idempotent."""
+    ensure_schema(db)
+    db.exec("DELETE FROM remaining_reports")
+    for row in report["reports"]:
+        db.exec(
+            "INSERT INTO remaining_reports"
+            " (story_key, remaining_minutes, reported_by, reported_on)"
+            " VALUES (?, ?, ?, ?)",
+            row["story_key"],
+            row["remaining_minutes"],
+            row["reported_by"],
+            row["reported_on"],
+        )
+    digest = program_fixtures.fixture_digest(report)
+    db.exec("DELETE FROM meta WHERE key = 'remaining_report_digest'")
+    db.exec(
+        "INSERT INTO meta (key, value) VALUES (?, ?)",
+        "remaining_report_digest",
+        json.dumps(digest),
+    )
+    return {
+        "seeded_remaining_reports": len(report["reports"]),
+        "remaining_report_digest": digest,
+    }
+
+
+def remaining_reports(db):
+    """Owner-reported remaining effort, keyed by story."""
+    return db.exec(
+        "SELECT story_key, remaining_minutes, reported_by, reported_on"
+        " FROM remaining_reports ORDER BY story_key"
+    )
 
 
 def stats(db):
