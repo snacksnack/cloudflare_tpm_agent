@@ -121,11 +121,17 @@ intent routing, reference resolution (explicit keys, fuzzy text, follow-ups),
 and every date/number are deterministic code; Llama 3.3 on Workers AI, routed
 through AI Gateway (`LLAMA_MODEL` / `AI_GATEWAY_ID` vars in `wrangler.jsonc`),
 only narrates from the returned evidence, citing record ids. Citation
-validity alone is not factual grounding, so narration is checked against the
-evidence itself: a cited id must exist in it, every ISO date and standalone
-number stated must appear in it (no model arithmetic, no reformatted dates),
-and an incomplete or lower-bound forecast must be caveated; anything else is
-discarded for a deterministic rendering of the same evidence. Under the
+validity alone is not factual grounding, so narration also passes a
+**consistency filter** against the evidence: a cited id must exist in it,
+every ISO date and standalone number stated must appear in it (no model
+arithmetic, no reformatted dates), and an incomplete or lower-bound forecast
+must be caveated; anything else is discarded for a deterministic rendering of
+the same evidence. The filter bounds which facts can be stated, not whose
+they are - it would not catch one record's valid date attributed to another
+(a pinned test documents this) - which is why the structured evidence rides
+alongside every answer for the UI's deterministic evidence panel; binding
+claims to specific record fields is the recorded next step if narration
+misattribution is ever observed. Under the
 offline config that rendering answers directly, labeled in `model.narrator`.
 Empty evidence yields a refusal; direct edit requests ("mark PC-23 done")
 are refused or redirected to the what-if/proposal flow; and ambiguous

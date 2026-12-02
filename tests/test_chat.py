@@ -634,3 +634,45 @@ def test_unsupported_request_refuses(db):
         result = chat.gather(db, message)
         assert result["refusal"] is not None, message
         assert result["citation_ids"] == [], message
+
+
+# ---------------------------------------------------------------------------
+# Documented boundary of the consistency filter (review point, prompt 30):
+# membership is checked against the evidence as a whole, so the filter bounds
+# WHICH facts can be stated but not WHOSE they are. These cases pin the
+# boundary: if one starts failing, the filter's semantics changed and the
+# docs (module docstring, README) must change with it; if misattribution is
+# observed in practice, the recorded next step is binding claims to record
+# fields or rendering critical facts deterministically.
+# ---------------------------------------------------------------------------
+
+
+def test_consistency_filter_boundary_swapped_date_passes(db):
+    result = chat.gather(db, "What is blocking PC-24, and what depends on it?")
+    nodes = result["evidence"]["blockers"]["nodes"]
+    dated = [n for n in nodes if n["due_date"]]
+    a = dated[0]
+    b = next(n for n in dated[1:] if n["due_date"] != a["due_date"])
+    # One record's valid due date attributed to a different record: both
+    # tokens exist in the evidence, so the consistency filter passes it.
+    swapped = f"[{a['key']}] is due {b['due_date']}."
+    ok, detail = chat.validate_narration(swapped, result)
+    assert ok, f"boundary moved: {detail}"
+
+
+def test_consistency_filter_boundary_swapped_numbers_pass(db):
+    result = chat.gather(db, "How is the program doing overall?")
+    epics = result["evidence"]["epics"]
+    pcts = {e["key"]: e["rollup"]["percent_complete"] for e in epics}
+    assert pcts["PC-1"] != pcts["PC-2"]
+    # Two valid percentages swapped between epics: passes for the same reason.
+    swapped = (
+        f"[PC-1] is {pcts['PC-2']}% complete and [PC-2] is"
+        f" {pcts['PC-1']}% complete."
+    )
+    ok, detail = chat.validate_narration(swapped, result)
+    assert ok, f"boundary moved: {detail}"
+    # The same claim with a percentage from outside the evidence still fails:
+    # the filter's membership guarantee is intact.
+    ok, _ = chat.validate_narration("[PC-1] is 87.3% complete.", result)
+    assert not ok

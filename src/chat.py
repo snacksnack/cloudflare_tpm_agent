@@ -21,13 +21,27 @@ Pipeline for one chat turn:
    answer from the evidence alone, citing record ids. Without an AI
    binding, `render_deterministic` produces a labeled fallback narration
    from the same evidence, so local dev answers C1-C11 grounded.
-3. `validate_narration` checks the model's output against the evidence
-   itself, because citation validity alone is not factual grounding: every
+3. `validate_narration` runs a *consistency filter* over the model's
+   output, because citation validity alone is not factual grounding: every
    `[ID]` citation must name a record in the evidence, at least one
    citation must be present, every ISO date and standalone number stated
-   must appear in the evidence (no model arithmetic, no reformatted
-   dates), and an incomplete or lower-bound forecast must be caveated.
-   Invalid output is discarded for the deterministic rendering.
+   must appear somewhere in the evidence (no model arithmetic, no
+   reformatted dates), and an incomplete or lower-bound forecast must be
+   caveated. Output that fails is discarded for the deterministic
+   rendering. This is deliberately NOT full factual verification: the
+   filter bounds the vocabulary of stated facts to the evidence, but it
+   does not verify the *association* between a fact and the record it is
+   attached to - a narration could assign one story's valid date to
+   another, and it would pass (a pinned regression test documents this
+   boundary). The mitigations are that the structured evidence payload
+   travels with every answer, so the UI's evidence panel renders the
+   authoritative facts deterministically beside the prose, and the
+   deterministic fallback states every critical fact from the record it
+   belongs to. Stronger enforcement, if it becomes warranted, means
+   binding claims to specific record fields (per-sentence: numbers and
+   dates must come from the evidence subtree of the records cited in that
+   sentence) or rendering critical facts deterministically and letting
+   the model narrate only around them.
 
 Trust boundaries:
 
@@ -1163,11 +1177,11 @@ def _requires_caveat(gathered):
 
 
 def validate_narration(text, gathered):
-    """Validate narration against the evidence. Returns (ok, detail).
+    """Consistency filter over narration. Returns (ok, detail).
 
     Citation validity alone is not factual grounding - a narration can cite
     a real record while inventing its dates or numbers - so beyond citation
-    ids this checks the facts themselves:
+    ids this checks the stated facts against the evidence:
       - every ISO date stated must appear in the evidence, and dates must be
         ISO (a 'December 21' the model reformatted or invented is refused);
       - every standalone number stated (estimates, percentages, deltas,
@@ -1176,7 +1190,15 @@ def validate_narration(text, gathered):
       - when the evidence's forecast is incomplete or a lower bound, the
         narration must say so.
     Rejected narration is replaced by the deterministic rendering of the
-    same evidence, which satisfies these rules by construction."""
+    same evidence, which satisfies these rules by construction.
+
+    Scope: this is a consistency filter, not full factual verification.
+    Membership is checked against the evidence as a whole, so it bounds
+    *which* facts can be stated but not *whose* they are: swapping two
+    valid values between records (PC-12's date claimed for PC-23) passes.
+    tests/test_chat.py pins that boundary; the module docstring records
+    the mitigations and the stronger enforcement options (claim-to-field
+    binding, deterministic rendering of critical facts)."""
     if not isinstance(text, str) or not text.strip():
         return False, "empty narration"
     cited = set(_CITATION_RE.findall(text))
