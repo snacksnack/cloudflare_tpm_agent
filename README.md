@@ -69,6 +69,34 @@ which curl can send as `Authorization: Bearer <token>`. Roles are ranked
 (approver > planner > viewer) and enforced in the Worker **and again inside
 the Durable Object** on every mutating call; the UI never gates alone.
 
+## Web UI
+
+The SPA at http://localhost:8787 (`web/`, built into `web/dist` and served by
+Workers Static Assets with SPA fallback; `/api/*` runs worker-first) is a
+chat view over `POST /api/chat`:
+
+- **Login as a seeded demo user** - the demo roster is display-only; the
+  server decides every permission, and the UI just renders refusals and
+  errors it returns.
+- **Clickable citations** - bracketed record ids in an answer become links
+  only when the backend listed them in `citations` (which it bounds to the
+  evidence), so the model cannot mint a clickable reference. Clicking one
+  opens the record (`GET /api/entity/{key}`) in the evidence panel.
+- **Evidence panel** - renders each answer's `evidence` payload: the
+  authoritative, deterministically computed facts, displayed separately from
+  the narrated prose.
+- **Honest labeling** - demo mode is banner-flagged, and every answer carries
+  its narrator: `Workers AI · <model>` or `deterministic rendering - no
+  model`, with the fallback reason shown when model output was rejected.
+- **Conversation echo** - prior turns go back verbatim (including each
+  response's `context` with its `state_revision`), so follow-ups and
+  "propose that change" stay revision-bound server-side. Clarification
+  options render as buttons whose click sends the documented phrasing for
+  that option.
+
+`cd web && npm run dev` serves a hot-reloading copy on :5173 proxying `/api`
+to :8787; `npm test` runs the vitest unit tests for the pure helpers.
+
 ## API
 
 | Route | What it answers |
@@ -162,7 +190,8 @@ instead of proposing against changed state.
 ## Tests
 
 ```sh
-uv run pytest
+uv run pytest        # backend (pure Python modules + SQL twin of the DO)
+cd web && npm test   # frontend pure helpers (citation parsing, option routing)
 ```
 
 ## Docs

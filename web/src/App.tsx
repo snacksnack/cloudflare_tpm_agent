@@ -1,42 +1,84 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, fetchSession, logout } from "./api";
+import Chat from "./Chat";
+import Login from "./Login";
+import type { SessionInfo } from "./types";
 
-interface Health {
-  ok: boolean;
-  service: string;
-  components: Record<string, boolean>;
-}
+type SessionState =
+  | { phase: "loading" }
+  | { phase: "anonymous" }
+  | { phase: "ready"; session: SessionInfo };
 
 export default function App() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<SessionState>({ phase: "loading" });
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/health")
-      .then((r) => r.json())
-      .then(setHealth)
-      .catch((e) => setError(String(e)));
+    fetchSession()
+      .then((session) => setState({ phase: "ready", session }))
+      .catch((error: unknown) => {
+        setState({ phase: "anonymous" });
+        if (error instanceof ApiError && error.status === 0) {
+          setNotice(error.message);
+        }
+      });
   }, []);
 
+  const handleLogin = useCallback((session: SessionInfo) => {
+    setNotice(null);
+    setState({ phase: "ready", session });
+  }, []);
+
+  const handleSessionLost = useCallback((reason: string) => {
+    setNotice(reason);
+    setState({ phase: "anonymous" });
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    logout().catch(() => {
+      // The cookie clear is best-effort; the client forgets the session
+      // regardless and the server rejects the old token on expiry.
+    });
+    setNotice("Logged out.");
+    setState({ phase: "anonymous" });
+  }, []);
+
+  if (state.phase === "loading") {
+    return <div className="app-loading">Checking session…</div>;
+  }
+
+  if (state.phase === "anonymous") {
+    return <Login notice={notice} onLogin={handleLogin} />;
+  }
+
+  const { user, demo_mode } = state.session;
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", margin: "2rem auto", maxWidth: 640, padding: "0 1rem" }}>
-      <h1>Program Copilot</h1>
-      <p>
-        Ask about program status, dependencies, and schedule what-ifs - grounded
-        in real program data, with every change reviewed before it applies.
-      </p>
-      <h2>Backend health</h2>
-      {error && <p role="alert">API unreachable: {error}</p>}
-      {health ? (
-        <ul>
-          {Object.entries(health.components).map(([name, up]) => (
-            <li key={name}>
-              {name}: {up ? "bound" : "absent"}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        !error && <p>Checking /api/health…</p>
-      )}
-    </main>
+    <div className="app">
+      <header className="app-header">
+        <div className="app-title">
+          <h1>Program Copilot</h1>
+          <span className="app-subtitle">
+            Grounded program status, dependencies, and schedule what-ifs
+          </span>
+        </div>
+        <div className="app-session">
+          {demo_mode && (
+            <span className="badge badge-demo" title="Seeded demo users, no password. Okta OIDC (RC1-716) disables demo login automatically once configured.">
+              Demo mode
+            </span>
+          )}
+          <span className="app-user">
+            {user.name}
+            <span className={`badge badge-role badge-role-${user.role}`}>
+              {user.role}
+            </span>
+          </span>
+          <button className="btn btn-quiet" onClick={handleLogout}>
+            Log out
+          </button>
+        </div>
+      </header>
+      <Chat user={user} onSessionLost={handleSessionLost} />
+    </div>
   );
 }
