@@ -29,18 +29,24 @@ interface BoardProps {
   onRefresh: () => void;
   onSessionLost: (reason: string) => void;
   active: boolean;
+  /** Records cited by the Copilot's selected answer (RC1-720): their rows
+   * get a blue "cited" marker - blue as look-here, never a status. */
+  citedKeys?: Set<string>;
 }
 
 /** Program board (RC1-718): overview first - milestone states, needs
  * attention (risks vs data gaps), then collapsible epics and readable
  * activity. Every date is the deterministic engine's; incomplete forecasts
  * stay incomplete and lower bounds stay labeled (docs/ui-decisions.md). */
+const NO_CITED = new Set<string>();
+
 export default function Board({
   board,
   boardError,
   onRefresh,
   onSessionLost,
   active,
+  citedKeys = NO_CITED,
 }: BoardProps) {
   const [events, setEvents] = useState<HistoryEvent[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -165,6 +171,7 @@ export default function Board({
             view={epicView}
             scale={scale}
             highlighted={highlighted}
+            cited={citedKeys}
           />
         ))}
         {epicView === "timeline" && scale && (
@@ -436,13 +443,16 @@ function EpicSection({
   view,
   scale,
   highlighted,
+  cited,
 }: {
   epic: BoardEpic;
   view: "timeline" | "table";
   scale: TimelineScale | null;
   highlighted: Set<string>;
+  cited: Set<string>;
 }) {
   const attentionCount = epic.stories.filter((s) => highlighted.has(s.key)).length;
+  const citedCount = epic.stories.filter((s) => cited.has(s.key)).length;
   const [open, setOpen] = useState(attentionCount > 0);
   const [showQuiet, setShowQuiet] = useState(false);
 
@@ -457,6 +467,14 @@ function EpicSection({
           ? ` · ${attentionCount} attention item${attentionCount === 1 ? "" : "s"}`
           : " · no attention items"}
       </span>
+      {citedCount > 0 && (
+        <span
+          className="chip chip-cited"
+          title="Cited by the selected Copilot answer"
+        >
+          ◆ {citedCount} cited
+        </span>
+      )}
     </>
   );
 
@@ -477,11 +495,14 @@ function EpicSection({
     );
   }
 
-  // Timeline mode spotlights attention and critical-path stories, folding
-  // the rest behind a disclosure - unless nothing qualifies, in which case
-  // an expanded epic simply shows all of its stories.
+  // Timeline mode spotlights attention, critical-path, and Copilot-cited
+  // stories, folding the rest behind a disclosure - unless nothing
+  // qualifies, in which case an expanded epic simply shows all of its
+  // stories. Cited stories join the spotlight so a citation highlight is
+  // never hidden behind the fold.
   const spotlight = epic.stories.filter(
-    (s) => highlighted.has(s.key) || s.forecast.on_critical_path,
+    (s) =>
+      highlighted.has(s.key) || s.forecast.on_critical_path || cited.has(s.key),
   );
   const folding = view === "timeline" && spotlight.length > 0;
   const quiet = folding
@@ -514,7 +535,7 @@ function EpicSection({
         </div>
       </header>
       {view === "table" ? (
-        <StoryTable stories={epic.stories} />
+        <StoryTable stories={epic.stories} cited={cited} />
       ) : (
         <>
           {scale && <MonthAxis scale={scale} />}
@@ -522,7 +543,12 @@ function EpicSection({
             <p className="board-empty">No stories to spotlight.</p>
           )}
           {shown.map((story) => (
-            <TimelineRow key={story.key} story={story} scale={scale} />
+            <TimelineRow
+              key={story.key}
+              story={story}
+              scale={scale}
+              cited={cited.has(story.key)}
+            />
           ))}
           {quiet.length > 0 && (
             <button
@@ -562,9 +588,11 @@ function MonthAxis({ scale }: { scale: TimelineScale }) {
 function TimelineRow({
   story,
   scale,
+  cited = false,
 }: {
   story: BoardStory;
   scale: TimelineScale | null;
+  cited?: boolean;
 }) {
   const f = story.forecast;
   const start = f.start_date && scale ? timelinePercent(scale, f.start_date) : null;
@@ -579,7 +607,7 @@ function TimelineRow({
     .filter(Boolean)
     .join(" · ");
   return (
-    <div className="timeline-row">
+    <div className={`timeline-row${cited ? " row-cited" : ""}`}>
       <div className="timeline-label">
         <EvidenceLine
           completeness={story.status === "done" ? "complete" : f.completeness}
@@ -587,6 +615,14 @@ function TimelineRow({
           reasons={f.reasons.map(labelForCode)}
         />{" "}
         <span className="story-key">{story.key}</span> {story.title}
+        {cited && (
+          <span
+            className="chip chip-cited"
+            title="Cited by the selected Copilot answer"
+          >
+            ◆ cited
+          </span>
+        )}
         <span className="timeline-status">
           {story.status.replace(/_/g, " ")}
           {f.forecast_beyond_due && (
@@ -645,7 +681,13 @@ function TimelineRow({
 // Table view (full detail, carried over from RC1-710)
 // ---------------------------------------------------------------------------
 
-function StoryTable({ stories }: { stories: BoardStory[] }) {
+function StoryTable({
+  stories,
+  cited,
+}: {
+  stories: BoardStory[];
+  cited: Set<string>;
+}) {
   return (
     <table className="story-table">
       <thead>
@@ -662,20 +704,28 @@ function StoryTable({ stories }: { stories: BoardStory[] }) {
       </thead>
       <tbody>
         {stories.map((story) => (
-          <StoryRow key={story.key} story={story} />
+          <StoryRow key={story.key} story={story} cited={cited.has(story.key)} />
         ))}
       </tbody>
     </table>
   );
 }
 
-function StoryRow({ story }: { story: BoardStory }) {
+function StoryRow({ story, cited }: { story: BoardStory; cited: boolean }) {
   const forecast = story.forecast;
   const unresolved = new Set(story.unresolved_blockers);
   return (
-    <tr>
+    <tr className={cited ? "row-cited" : undefined}>
       <td>
         <span className="story-key">{story.key}</span> {story.title}
+        {cited && (
+          <span
+            className="chip chip-cited"
+            title="Cited by the selected Copilot answer"
+          >
+            ◆ cited
+          </span>
+        )}
         {forecast.on_critical_path && (
           <span
             className="chip chip-cp"

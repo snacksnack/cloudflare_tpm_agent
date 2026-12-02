@@ -186,7 +186,7 @@ class ProgramStateDO(DurableObject):
 
     # -- grounded chat (RC1-708) -------------------------------------------
 
-    async def chat_gather(self, message, conversation, as_of):
+    async def chat_gather(self, message, conversation, as_of, page_context=None):
         """Deterministic half of a chat turn: intent routing, reference
         resolution, evidence retrieval, scheduling math. Read-only - the
         narration model never reaches the Durable Object."""
@@ -196,6 +196,7 @@ class ProgramStateDO(DurableObject):
                 to_py(message),
                 conversation=to_py(conversation),
                 as_of=to_py(as_of),
+                page_context=to_py(page_context),
             )
         )
 
@@ -736,13 +737,16 @@ class Default(WorkerEntrypoint):
     async def _chat(self, request):
         """Surface-agnostic chat turn (PRD: web now, Slack later).
 
-        Body: {"message": str, "conversation": [turn...], "as_of": iso?}.
-        A turn is {"role", "content", "context"}; clients echo back each
-        response's `context` to enable follow-ups ("what depends on it?",
-        "apply that change"). No cookies or web assumptions below this
-        handler: a Slack adapter maps its user to a session and POSTs the
-        same body. Needs a viewer session; proposal creation inside a turn
-        additionally needs planner (checked here AND in the DO)."""
+        Body: {"message": str, "conversation": [turn...], "as_of": iso?,
+        "page_context": {"view": str?, "entity": str?}?}. A turn is
+        {"role", "content", "context"}; clients echo back each response's
+        `context` to enable follow-ups ("what depends on it?", "apply that
+        change"). `page_context` names what the surface has on screen; the
+        DO revalidates it and uses the entity only as the lowest-precedence
+        reference source (RC1-720). No cookies or web assumptions below
+        this handler: a Slack adapter maps its user to a session and POSTs
+        the same body. Needs a viewer session; proposal creation inside a
+        turn additionally needs planner (checked here AND in the DO)."""
         if request.method != "POST":
             return Response.json({"error": "POST required"}, status=405)
         actor, token, denied = self._gate(request, "program_read")
@@ -751,7 +755,10 @@ class Default(WorkerEntrypoint):
         body = await self._json_body(request)
         gathered_rpc = to_py(
             await self._do_stub().chat_gather(
-                body.get("message"), body.get("conversation"), body.get("as_of")
+                body.get("message"),
+                body.get("conversation"),
+                body.get("as_of"),
+                body.get("page_context"),
             )
         )
         if not gathered_rpc.get("ok"):

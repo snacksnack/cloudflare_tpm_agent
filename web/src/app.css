@@ -254,25 +254,90 @@ a {
   color: var(--ink-soft);
 }
 
-/* Chat layout ------------------------------------------------------------- */
+/* Copilot panel (RC1-720) -------------------------------------------------- */
+/* One conversation, mounted once beside the tab panes. [hidden] must win
+   over the flex display so minimizing keeps the panel mounted (state and
+   in-flight answers intact) while truly removing it from layout. */
 
-.chat-layout {
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 1fr);
-  /* Without a bounded row, the evidence panel's content height grows the
-     grid past the viewport and the page body scrolls instead of the
-     transcript (and auto-scroll to the newest answer never engages). */
-  grid-template-rows: minmax(0, 1fr);
-  min-height: 0;
-}
-
-.chat {
+.copilot {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.copilot[hidden] {
+  display: none;
+}
+
+.copilot-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.8rem 1.1rem 0;
+}
+
+.copilot-head h2.section-label {
+  margin: 0;
+  flex: 1;
+}
+
+.copilot-context {
+  margin: 0.4rem 0 0;
+  padding: 0.35rem 1.1rem;
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  cursor: help;
+}
+
+/* The evidence panel sits below the composer inside the rail, with its own
+   scroll, so the transcript keeps its auto-scroll behavior. */
+.copilot-evidence {
+  flex: 0 1 45%;
+  min-height: 8rem;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--line-strong);
+}
+
+.copilot-evidence > .evidence-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Minimized: a fixed pill; the blue dot marks an answer that arrived while
+   the panel was hidden (blue = look here, never a status). */
+.copilot-pill {
+  position: fixed;
+  right: 1.1rem;
+  bottom: 1.1rem;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  background: var(--ink);
+  color: var(--bg);
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  padding: 0.55rem 1.1rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  box-shadow: 0 2px 10px rgba(11, 19, 32, 0.25);
+}
+
+.copilot-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--blue);
 }
 
 .transcript {
@@ -841,15 +906,19 @@ a {
   padding: 0.5rem 0.7rem;
 }
 
+/* Narrow screens: the rail would crush the page, so the open panel becomes
+   a full-screen overlay (Minimize is the way back to the page) and the
+   workspace keeps a single column. */
 @media (max-width: 900px) {
-  .chat-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr);
+  .workspace-split {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .chat {
-    border-right: none;
-    border-bottom: 1px solid var(--line);
+  .copilot:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    border-left: none;
   }
 }
 
@@ -892,6 +961,26 @@ a {
   border-color: var(--ink);
   color: var(--bg);
   font-weight: 700;
+}
+
+/* The tab panes and the Copilot rail split the workspace; minimizing the
+   rail hands its column back to the page. */
+.workspace-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, 25rem);
+}
+
+.workspace-split-solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
 }
 
 .tab-pane {
@@ -1367,6 +1456,19 @@ a {
   border: 1px solid var(--blue);
   color: #fff;
   font-weight: 700;
+}
+
+/* RC1-720: records cited by the Copilot's selected answer. Blue as
+   look-here (never a status); the word carries the meaning. */
+.chip-cited {
+  background: none;
+  border: 1px solid var(--blue);
+  color: var(--blue);
+  font-weight: 700;
+}
+
+.row-cited {
+  background: rgba(15, 98, 254, 0.07);
 }
 
 .chip-overdue {

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchEntity, sendChat } from "./api";
+import { describePageContext, wirePageContext } from "./copilotLib";
 import EvidencePanel, { type InspectorState } from "./EvidencePanel";
 import { formatLongDate, provenanceTag } from "./evidenceLib";
 import { lastUserMessage, optionMessage, segmentAnswer, wireConversation } from "./lib";
 import type {
   AssistantTurn,
   ClarificationOption,
+  PageContext,
   Turn,
   User,
 } from "./types";
@@ -19,24 +21,63 @@ const STARTERS = [
   "What's blocking PC-24?",
 ];
 
+const CONTEXT_TITLE =
+  "What's on screen rides along with your next question. The server" +
+  " revalidates it as untrusted, and it never overrides what the" +
+  " conversation is already about - an ambiguous question is clarified," +
+  " not guessed.";
+
 interface ChatProps {
   user: User;
   onSessionLost: (reason: string) => void;
+  /** What the workspace has on screen; sent (view + entity only) with each
+   * message and shown explicitly in the panel header. */
+  pageContext: PageContext;
+  minimized: boolean;
+  onToggleMinimized: () => void;
+  /** Record keys cited by the currently selected answer, for highlighting
+   * on the board. Reported whenever the selection changes. */
+  onCitedChange: (ids: string[]) => void;
 }
 
-export default function Chat({ user, onSessionLost }: ChatProps) {
+/** The persistent Copilot panel (RC1-720). Mounted once in Workspace -
+ * never per tab - so one conversation, its in-flight answers, and the
+ * evidence inspector survive navigation between Board, Scenarios, and
+ * Proposals. Minimizing hides the panel but keeps it mounted; an answer
+ * that lands while minimized lights the pill's new-answer dot. */
+export default function Chat({
+  user,
+  onSessionLost,
+  pageContext,
+  minimized,
+  onToggleMinimized,
+  onCitedChange,
+}: ChatProps) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [inspector, setInspector] = useState<InspectorState | null>(null);
+  const [unseen, setUnseen] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  // The send callback resolves after minimize/restore clicks; a ref keeps
+  // the indicator decision on the panel's state at answer time.
+  const minimizedRef = useRef(minimized);
+  minimizedRef.current = minimized;
 
   useEffect(() => {
     const el = transcriptRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [turns, pending, sendError]);
+    // `minimized` is a dependency so restoring re-engages auto-scroll:
+    // while the panel is hidden the transcript has no scroll height.
+  }, [turns, pending, sendError, minimized]);
+
+  // Restoring the panel is "seeing" the answers that arrived while it was
+  // minimized.
+  useEffect(() => {
+    if (!minimized) setUnseen(false);
+  }, [minimized]);
 
   const send = useCallback(
     (message: string) => {
@@ -48,9 +89,11 @@ export default function Chat({ user, onSessionLost }: ChatProps) {
       // The new message rides in `message`; everything before it is echoed
       // as `conversation`, assistant contexts included, so follow-ups and
       // "apply that change" stay bound to the backend's state revision.
+      // `page_context` names what is on screen right now; the server
+      // revalidates it and conversational references take precedence.
       const conversation = wireConversation(turns);
       setTurns((prev) => [...prev, { role: "user", content: text }]);
-      sendChat(text, conversation)
+      sendChat(text, conversation, wirePageContext(pageContext))
         .then((response) => {
           setTurns((prev) => {
             const next: Turn[] = [
@@ -60,6 +103,7 @@ export default function Chat({ user, onSessionLost }: ChatProps) {
             setSelected(next.length - 1);
             return next;
           });
+          if (minimizedRef.current) setUnseen(true);
         })
         .catch((error: unknown) => {
           if (error instanceof ApiError && error.status === 401) {
@@ -72,7 +116,7 @@ export default function Chat({ user, onSessionLost }: ChatProps) {
         })
         .finally(() => setPending(false));
     },
-    [pending, turns, onSessionLost],
+    [pending, turns, onSessionLost, pageContext],
   );
 
   const openRecord = useCallback((id: string) => {
@@ -102,9 +146,27 @@ export default function Chat({ user, onSessionLost }: ChatProps) {
       ? (turns[selected] as AssistantTurn)
       : null;
 
+  // Board rows highlight the records the selected answer cites.
+  useEffect(() => {
+    onCitedChange(selectedTurn ? selectedTurn.response.citations : []);
+  }, [selectedTurn, onCitedChange]);
+
   return (
-    <div className="chat-layout">
-      <section className="chat" aria-label="Chat">
+    <>
+      <section className="copilot" aria-label="Copilot" hidden={minimized}>
+        <header className="copilot-head">
+          <h2 className="section-label">Ask Copilot</h2>
+          <button
+            className="btn btn-quiet"
+            onClick={onToggleMinimized}
+            aria-label="Minimize Copilot"
+          >
+            Minimize
+          </button>
+        </header>
+        <p className="copilot-context" title={CONTEXT_TITLE}>
+          On {describePageContext(pageContext)}
+        </p>
         <div className="transcript" ref={transcriptRef}>
           {turns.length === 0 && (
             <div className="starters">
@@ -168,14 +230,32 @@ export default function Chat({ user, onSessionLost }: ChatProps) {
             Send
           </button>
         </form>
+        {(selectedTurn !== null || inspector !== null) && (
+          <div className="copilot-evidence">
+            <EvidencePanel
+              turn={selectedTurn}
+              inspector={inspector}
+              onCite={openRecord}
+              onCloseInspector={() => setInspector(null)}
+            />
+          </div>
+        )}
       </section>
-      <EvidencePanel
-        turn={selectedTurn}
-        inspector={inspector}
-        onCite={openRecord}
-        onCloseInspector={() => setInspector(null)}
-      />
-    </div>
+      {minimized && (
+        <button
+          className="copilot-pill"
+          onClick={onToggleMinimized}
+          aria-label={
+            unseen ? "Restore Copilot - new answer" : "Restore Copilot"
+          }
+        >
+          Ask Copilot
+          {unseen && (
+            <span className="copilot-dot" title="New answer" aria-hidden="true" />
+          )}
+        </button>
+      )}
+    </>
   );
 }
 

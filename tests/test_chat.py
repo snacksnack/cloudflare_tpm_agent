@@ -676,3 +676,108 @@ def test_consistency_filter_boundary_swapped_numbers_pass(db):
     # the filter's membership guarantee is intact.
     ok, _ = chat.validate_narration("[PC-1] is 87.3% complete.", result)
     assert not ok
+
+
+# ---------------------------------------------------------------------------
+# RC1-720: page context - the surface's on-screen record, lowest precedence
+# ---------------------------------------------------------------------------
+
+
+def test_page_context_resolves_when_nothing_else_does(db):
+    # Without page context the bare follow-up has nothing to bind to.
+    bare = chat.gather(db, "when will it finish?")
+    assert bare["refusal"] is not None or bare["clarification"] is not None
+    # With the on-screen record declared, the same message answers about it.
+    result = chat.gather(
+        db,
+        "when will it finish?",
+        page_context={"view": "scenarios", "entity": "PC-23"},
+    )
+    assert result["intent"] == "timeline"
+    assert grounded(result)
+    assert result["evidence"]["story"]["key"] == "PC-23"
+    assert result["context"]["entities"] == ["PC-23"]
+
+
+def test_page_context_never_overrides_conversation(db):
+    first = chat.gather(db, "When did PC-24 start, and when will it finish?")
+    conversation = [
+        {"role": "user", "content": "When did PC-24 start?"},
+        {"role": "assistant", "content": "...", "context": first["context"]},
+    ]
+    result = chat.gather(
+        db,
+        "And what depends on it?",
+        conversation=conversation,
+        page_context={"view": "board", "entity": "PC-23"},
+    )
+    # The conversational reference (PC-24) wins; the on-screen record does
+    # not silently replace it.
+    assert result["evidence"]["key"] == "PC-24"
+
+
+def test_page_context_never_overrides_explicit_keys(db):
+    result = chat.gather(
+        db,
+        "What's the status of PC-24?",
+        page_context={"view": "board", "entity": "PC-23"},
+    )
+    assert result["context"]["entities"] == ["PC-24"]
+    # An unknown explicit key still refuses - the on-screen record does not
+    # paper over a reference to a record that does not exist.
+    refused = chat.gather(
+        db,
+        "What's the status of PC-999?",
+        page_context={"view": "board", "entity": "PC-23"},
+    )
+    assert refused["refusal"] is not None
+    assert "PC-999" in refused["refusal"]["reason"]
+
+
+def test_page_context_does_not_preempt_clarification(db):
+    # A message that fuzzy-matches several records must still clarify, with
+    # or without page context: ambiguity is resolved by asking, not by the
+    # on-screen record.
+    bare = chat.gather(db, "How is the alert story going?")
+    assert bare["clarification"] is not None
+    result = chat.gather(
+        db,
+        "How is the alert story going?",
+        page_context={"view": "board", "entity": "PC-23"},
+    )
+    assert result["clarification"] is not None
+    assert result["clarification"] == bare["clarification"]
+
+
+def test_page_context_entity_is_revalidated(db):
+    # A fabricated on-screen record is ignored, not queried.
+    result = chat.gather(
+        db,
+        "when will it finish?",
+        page_context={"view": "board", "entity": "PC-404"},
+    )
+    assert result["refusal"] is not None or result["clarification"] is not None
+    # Non-string entities and junk fields are ignored the same way.
+    junk = chat.gather(
+        db,
+        "when will it finish?",
+        page_context={"view": 7, "entity": ["PC-23"], "extra": {"a": 1}},
+    )
+    assert junk["refusal"] is not None or junk["clarification"] is not None
+
+
+def test_page_context_must_be_an_object(db):
+    with pytest.raises(cc.Invalid):
+        chat.gather(db, "status of PC-23", page_context=["PC-23"])
+
+
+def test_page_context_never_feeds_proposals(db):
+    # "Apply that change" with no conversational change set still clarifies,
+    # whatever the page context says: page context carries no changes.
+    result = chat.gather(
+        db,
+        "Apply that change.",
+        page_context={"view": "scenarios", "entity": "PC-23"},
+    )
+    assert result["proposal_request"] is None
+    assert result["clarification"] is not None

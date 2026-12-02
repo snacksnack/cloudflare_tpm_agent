@@ -103,7 +103,7 @@ bearer-token admin routes.
 |---|---|
 | `GET /api/health` | component reachability |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
-| `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?}` → answer + citations + evidence + context |
+| `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?, "page_context"?}` → answer + citations + evidence + context |
 | `GET /api/board` | program board read model: epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key |
@@ -135,7 +135,13 @@ the `evidence` payload the UI renders as authoritative facts, and a
 `context` object stamped with the `state_revision` the evidence was computed
 at. Clients echo prior turns back verbatim as
 `conversation: [{"role", "content", "context"}]`; the echoed context is
-revalidated server-side as untrusted input. "Propose that change" binds to
+revalidated server-side as untrusted input. A surface may also send
+`page_context: {"view", "entity"}` naming what it has on screen (RC1-720);
+the entity is revalidated against the store and consulted only as the
+lowest-precedence reference source - explicit keys, named records,
+confident fuzzy matches, and conversational context all outrank it, an
+ambiguous message still clarifies, and page context never carries a change
+set. "Propose that change" binds to
 the revision the change was evaluated at — if the program has moved, the
 copilot asks for a fresh what-if instead of proposing against changed state.
 Direct edit requests ("mark PC-23 done") are refused or redirected into the

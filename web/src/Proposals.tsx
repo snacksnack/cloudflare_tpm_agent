@@ -15,7 +15,9 @@ import {
   minutesAsDays,
 } from "./lib";
 import { describeEvent } from "./boardLib";
+import { changeSetKeys, soleKey } from "./copilotLib";
 import { roleAllows, roleGateReason } from "./scenarioLib";
+import type { TabContext } from "./Workspace";
 import type {
   FieldDiff,
   HistoryEvent,
@@ -32,6 +34,9 @@ interface ProposalsProps {
   onSelect: (id: string | null) => void;
   onApplied: () => void;
   onSessionLost: (reason: string) => void;
+  /** RC1-720: report the proposal under review (and the single record it
+   * changes, if any) for the Copilot's explicit page context. */
+  onPageContext?: (context: TabContext | null) => void;
 }
 
 const STATUSES = ["all", "open", "applying", "applied", "rejected", "stale"];
@@ -51,6 +56,7 @@ export default function Proposals({
   onSelect,
   onApplied,
   onSessionLost,
+  onPageContext,
 }: ProposalsProps) {
   const [proposals, setProposals] = useState<Proposal[] | null>(null);
   const [filter, setFilter] = useState("all");
@@ -64,6 +70,21 @@ export default function Proposals({
   const pollToken = useRef(0);
 
   const isApprover = roleAllows(user.role, "approver");
+
+  // RC1-720: what this tab has on screen, for the Copilot's explicit page
+  // context. The entity is the proposal's single changed record (never a
+  // guess between several); the server revalidates it as untrusted.
+  useEffect(() => {
+    if (!onPageContext) return;
+    if (!detail) {
+      onPageContext(null);
+      return;
+    }
+    onPageContext({
+      label: `the proposal ${detail.id} (${detail.status})`,
+      entity: soleKey(changeSetKeys(detail.changes)),
+    });
+  }, [detail, onPageContext]);
 
   const fail = useCallback(
     (err: unknown) => {

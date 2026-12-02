@@ -58,10 +58,19 @@ Trust boundaries:
   proposal stays on the approver-only REST route and workflow.
 
 The request contract is surface-agnostic (PRD "Deferred: Slack surface"):
-a turn is (message, conversation, as_of); the conversation is the client
-echoing back each response's `context`. No cookies, web sessions, or UI
-concepts appear below the Worker's route handler, so a Slack adapter can
-map a Slack user to a session and POST the same body.
+a turn is (message, conversation, as_of, page_context?); the conversation
+is the client echoing back each response's `context`. No cookies, web
+sessions, or UI concepts appear below the Worker's route handler, so a
+Slack adapter can map a Slack user to a session and POST the same body.
+
+`page_context` (RC1-720) is the surface's statement of what is on screen:
+an object with an optional `entity` (a record key) and an optional `view`
+label. Like the conversation echo it is client-supplied and untrusted:
+the entity is revalidated against the store and used only as the *lowest
+precedence* reference source - explicit keys, named records, confident
+fuzzy matches, and conversational follow-up context all outrank it, and
+an ambiguous message still clarifies rather than silently landing on the
+on-screen record. It never carries a change set and never feeds C6.
 """
 
 from __future__ import annotations
@@ -259,16 +268,24 @@ def _context_from_conversation(conversation):
     return entities, changes, changes_revision
 
 
-def _resolve_references(db, message, conversation):
+def _resolve_references(db, message, conversation, page_entity=None):
     """Resolve the entities a message talks about.
 
     Returns (keys, candidates, source):
       keys        - confidently resolved entity keys/ids, validated against
                     the store (explicit keys, milestone/member/epic names,
-                    a clear fuzzy-search winner, or follow-up context)
+                    a clear fuzzy-search winner, follow-up context, or the
+                    surface's on-screen record as the last resort)
       candidates  - ranked search matches when fuzzy resolution was not
                     confident (for clarification)
-      source      - "explicit" | "named" | "fuzzy" | "context" | None
+      source      - "explicit" | "named" | "fuzzy" | "context" | "page"
+                    | None
+
+    `page_entity` is pre-validated against the store by gather. It is
+    consulted only after every conversational source has come up empty,
+    and never when fuzzy search produced candidates - an ambiguous
+    message clarifies instead of silently binding to the on-screen
+    record (RC1-720).
     """
     normalized = _norm(message)
 
@@ -318,6 +335,8 @@ def _resolve_references(db, message, conversation):
     valid = [k for k in context_entities if program_store.get_entity(db, k)]
     if valid:
         return valid, [], "context"
+    if page_entity:
+        return [page_entity], [], "page"
     return [], [], None
 
 
@@ -735,7 +754,7 @@ def _result(intent, message, as_of, revision, known_ids, evidence=None,
     }
 
 
-def gather(db, message, conversation=None, as_of=None):
+def gather(db, message, conversation=None, as_of=None, page_context=None):
     """Deterministic half of a chat turn. Read-only; raises
     change_control.Invalid on malformed input (mapped to 400)."""
     if not isinstance(message, str) or not message.strip():
@@ -747,6 +766,16 @@ def gather(db, message, conversation=None, as_of=None):
     if conversation is not None and not isinstance(conversation, list):
         raise change_control.Invalid("conversation must be a list of turns")
     conversation = (conversation or [])[-MAX_CONVERSATION_TURNS:]
+    if page_context is not None and not isinstance(page_context, dict):
+        raise change_control.Invalid("page_context must be an object")
+    # The on-screen record is untrusted client context: it counts only if
+    # the store actually holds it, and even then only as the last-resort
+    # reference source (see _resolve_references).
+    page_entity = None
+    if isinstance(page_context, dict):
+        candidate = page_context.get("entity")
+        if isinstance(candidate, str) and program_store.get_entity(db, candidate):
+            page_entity = candidate
 
     as_of_date = change_control._as_of(db, as_of)
     revision = program_store.get_revision(db)
@@ -836,11 +865,20 @@ def gather(db, message, conversation=None, as_of=None):
             ),
         )
 
-    keys, candidates, source = _resolve_references(db, message, conversation)
+    keys, candidates, source = _resolve_references(
+        db, message, conversation, page_entity=page_entity
+    )
     if not keys and _wants_context(message, keys):
+        # A follow-up pronoun with only weak fuzzy candidates: prefer what
+        # the conversation was about, then the on-screen record - in that
+        # order, so page context never overrides a conversational
+        # reference.
         context_entities, _, _ = _context_from_conversation(conversation)
         keys = [k for k in context_entities if program_store.get_entity(db, k)]
         source = "context" if keys else source
+        if not keys and page_entity:
+            keys = [page_entity]
+            source = "page"
 
     def clarify_target():
         options = [
