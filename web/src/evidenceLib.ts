@@ -65,10 +65,13 @@ export interface ProvenanceTag {
   kind: "computed" | "model" | "refused" | "clarification" | "ungrounded";
 }
 
-/** The single provenance/narrator tag an answer carries (the mockup's
- * `computed` / `AI-narrated · <model>`). Refusals and clarifications are
- * their own states; a non-refused answer without citations is surfaced as
- * ungrounded rather than silently labeled computed. */
+/** The single provenance/narrator tag an answer carries. Since RC1-726,
+ * critical facts are always the deterministic rendering and the model
+ * contributes only surrounding explanation, so the model tag reads
+ * `computed · AI-explained · <model>` rather than the mockup's
+ * `AI-narrated`. Refusals and clarifications are their own states; a
+ * non-refused answer without citations is surfaced as ungrounded rather
+ * than silently labeled computed. */
 export function provenanceTag(
   response: Pick<ChatResponse, "refusal" | "clarification" | "grounded" | "model">,
 ): ProvenanceTag {
@@ -79,7 +82,7 @@ export function provenanceTag(
   if (!response.grounded) return { label: "not grounded", kind: "ungrounded" };
   if (response.model.narrator === "workers-ai") {
     return {
-      label: `AI-narrated · ${response.model.model ?? "model"}`,
+      label: `computed · AI-explained · ${response.model.model ?? "model"}`,
       kind: "model",
     };
   }

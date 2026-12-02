@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastUserMessage, optionMessage, segmentAnswer, wireConversation } from "./lib";
+import { lastUserMessage, optionMessage, segmentAnswer, usageEntries, wireConversation } from "./lib";
 import type { AssistantTurn, ChatResponse, Turn } from "./types";
 
 describe("segmentAnswer", () => {
@@ -223,6 +223,25 @@ describe("isStalePending", () => {
     expect(isStalePending({ status: "open", base_revision: 2 }, 2)).toBe(false);
     expect(isStalePending({ status: "applied", base_revision: 1 }, 2)).toBe(false);
     expect(isStalePending({ status: "open", base_revision: 1 }, null)).toBe(false);
+  });
+});
+
+describe("usageEntries", () => {
+  it("keeps primitive usage fields and drops nested objects (live Workers AI shape)", () => {
+    expect(
+      usageEntries({
+        prompt_tokens: 662,
+        completion_tokens: 92,
+        total_tokens: 754,
+        prompt_tokens_details: { cached_tokens: 0 },
+        neurons: 36.49608612060547,
+      }),
+    ).toEqual([
+      "prompt_tokens 662",
+      "completion_tokens 92",
+      "total_tokens 754",
+      "neurons 36.49608612060547",
+    ]);
   });
 });
 

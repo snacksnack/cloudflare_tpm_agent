@@ -174,9 +174,13 @@ untouched; everything below is presentation in `web/src/evidenceLib.ts`
 (pure, vitest-pinned) and `web/src/EvidenceView.tsx`.
 
 - **One tag per answer, always neutral.** `computed` (deterministic
-  rendering) or `AI-narrated · <model id>`; refusals (`refused`),
-  clarifications, and ungrounded answers keep their own single state
-  tag. Every provenance tag is neutral ink: the word carries the
+  rendering) or `computed · AI-explained · <model id>`; refusals
+  (`refused`), clarifications, and ungrounded answers keep their own
+  single state tag. (RC1-726 review: critical dates, estimates, and
+  statuses are always rendered deterministically and the model only adds
+  surrounding explanation - explanation text may carry no dates or
+  numbers - so the mockup's `AI-narrated` wording would overclaim; the
+  tag says both parts.) Every provenance tag is neutral ink: the word carries the
   meaning. Orange stays reserved for risk to a date and blue for
   look-here/act-here, so neither marks provenance - a refusal's bubble
   border is strong ink, not orange (owner's RC1-721 review call).

@@ -35,7 +35,9 @@ export interface ModelMeta {
   // Present on deterministic answers: why no model narration was used.
   note?: string;
   fallback_reason?: string;
-  usage?: Record<string, number>;
+  // Live Workers AI usage includes nested objects (e.g.
+  // prompt_tokens_details); the UI renders only primitive entries.
+  usage?: Record<string, unknown>;
 }
 
 // Opaque to the client: echoed back verbatim on each conversation turn so

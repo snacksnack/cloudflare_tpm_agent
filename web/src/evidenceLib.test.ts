@@ -68,7 +68,7 @@ describe("provenanceTag", () => {
     expect(provenanceTag(meta())).toEqual({ label: "computed", kind: "computed" });
   });
 
-  it("labels model narration with the model id", () => {
+  it("labels model answers computed + AI-explained with the model id (RC1-726)", () => {
     const tag = provenanceTag(
       meta({
         model: {
@@ -79,7 +79,7 @@ describe("provenanceTag", () => {
       }),
     );
     expect(tag.kind).toBe("model");
-    expect(tag.label).toContain("AI-narrated");
+    expect(tag.label).toContain("computed · AI-explained");
     expect(tag.label).toContain("llama-3.3");
   });
 

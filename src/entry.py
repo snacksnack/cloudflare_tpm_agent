@@ -4,12 +4,14 @@ RC1-705: SQLite-backed program state in a Durable Object, deterministic
 fixture seeding, and the read APIs (entity lookup, fuzzy search, dependency
 traversal, history).
 
-RC1-708: grounded chat. POST /api/chat routes a message to a PRD capability,
-gathers evidence inside the Durable Object (src/chat.py, read-only), then
-narrates with Llama 3.3 on Workers AI via AI Gateway (model and gateway ids
-from wrangler config vars). Narration is validated against the evidence's
-record ids; without an AI binding a labeled deterministic rendering of the
-same evidence answers instead. The model never writes state.
+RC1-708/RC1-726: grounded chat. POST /api/chat routes a message to a PRD
+capability, gathers evidence inside the Durable Object (src/chat.py,
+read-only), renders every critical fact deterministically, and - when the
+AI binding exists - appends a validated explanation from Llama 3.3 on
+Workers AI via AI Gateway (model and gateway ids from wrangler config
+vars). The explanation may not carry dates or numbers; without an AI
+binding the deterministic rendering answers alone. The model never writes
+state and never carries a critical fact.
 
 RC1-707: signed-session auth with seeded demo users (src/auth.py), scenario
 CRUD and what-if evaluation, proposals bound to an exact change set and
@@ -24,9 +26,10 @@ sqlite3 adapter; this module only wires them to the Workers runtime.
 
 Spike endpoints kept from RC1-704:
   /api/spike/workflow - Python Workflow create/status
-  /api/spike/ai       - Workers AI via AI Gateway; still awaiting the agreed
-                        authorized live check (ADR-001). Returns a structured
-                        "blocked" error when the AI binding is absent.
+  /api/spike/ai       - Workers AI via AI Gateway; passed the agreed
+                        authorized live check 2026-12-02 (ADR-001). Returns a
+                        structured "blocked" error when the AI binding is
+                        absent.
 """
 
 import hmac
@@ -54,7 +57,9 @@ DEFAULT_LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 DEFAULT_AI_GATEWAY_ID = "program-copilot"
 
 SESSION_COOKIE = "session"
-NARRATION_MAX_TOKENS = 1024
+# The model contributes only a short explanation under the deterministic
+# facts (RC1-726), so the cap is sized for a few sentences.
+NARRATION_MAX_TOKENS = 256
 
 
 def to_js(obj):
@@ -681,23 +686,25 @@ class Default(WorkerEntrypoint):
         )
 
     async def _narrate(self, gathered):
-        """Narrate the gathered evidence. Workers AI (Llama 3.3 via AI
-        Gateway) when the binding exists; otherwise the labeled
-        deterministic rendering, so unauthenticated local dev still answers
-        every capability grounded. Model output is validated against the
-        evidence and discarded for the deterministic rendering on failure.
-        """
+        """Answer from the gathered evidence. Critical facts (dates,
+        estimates, statuses, counts) are ALWAYS the deterministic
+        rendering (RC1-726 review decision); Workers AI (Llama 3.3 via AI
+        Gateway), when the binding exists, contributes only surrounding
+        explanation appended under the facts. The explanation is validated
+        (consistency filter plus: no dates, no numbers) and dropped on
+        failure, leaving the facts alone."""
         model_id, gateway_id = self._model_config()
+        facts = chat.render_deterministic(gathered)
         if not hasattr(self.env, "AI"):
-            return chat.render_deterministic(gathered), {
+            return facts, {
                 "narrator": "deterministic",
                 "model": None,
                 "gateway": None,
                 "note": (
-                    "AI binding absent (offline config); Workers AI live"
-                    " inference remains blocked on account authorization"
-                    " (ADR-001). This narration is deterministic, from the"
-                    " same evidence."
+                    "AI binding absent (offline config); the answer is the"
+                    " deterministic rendering of the evidence. Live AI"
+                    " explanation was verified 2026-12-02 under the"
+                    " canonical config (ADR-001)."
                 ),
             }
         try:
@@ -706,7 +713,9 @@ class Default(WorkerEntrypoint):
                     model_id,
                     to_js(
                         {
-                            "messages": chat.narration_messages(gathered),
+                            "messages": chat.explanation_messages(
+                                gathered, facts
+                            ),
                             "max_tokens": NARRATION_MAX_TOKENS,
                         }
                     ),
@@ -714,25 +723,25 @@ class Default(WorkerEntrypoint):
                 )
             )
         except Exception as exc:
-            return chat.render_deterministic(gathered), {
+            return facts, {
                 "narrator": "deterministic",
                 "model": model_id,
                 "gateway": gateway_id,
                 "fallback_reason": f"Workers AI call failed: {exc}",
             }
         text = result.get("response") if isinstance(result, dict) else None
-        ok, detail = chat.validate_narration(text, gathered)
+        ok, detail = chat.validate_explanation(text, gathered)
         if not ok:
-            return chat.render_deterministic(gathered), {
+            return facts, {
                 "narrator": "deterministic",
                 "model": model_id,
                 "gateway": gateway_id,
-                "fallback_reason": f"model narration rejected: {detail}",
+                "fallback_reason": f"model explanation rejected: {detail}",
             }
         meta = {"narrator": "workers-ai", "model": model_id, "gateway": gateway_id}
         if isinstance(result, dict) and isinstance(result.get("usage"), dict):
             meta["usage"] = result["usage"]
-        return text, meta
+        return chat.compose_answer(gathered, text), meta
 
     async def _chat(self, request):
         """Surface-agnostic chat turn (PRD: web now, Slack later).

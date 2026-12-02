@@ -9,7 +9,7 @@ import { ApiError, fetchEntity, sendChat } from "./api";
 import { describePageContext, wirePageContext } from "./copilotLib";
 import EvidencePanel, { type InspectorState } from "./EvidencePanel";
 import { formatLongDate, provenanceTag } from "./evidenceLib";
-import { lastUserMessage, optionMessage, segmentAnswer, wireConversation } from "./lib";
+import { lastUserMessage, optionMessage, segmentAnswer, usageEntries, wireConversation } from "./lib";
 import type {
   AssistantTurn,
   ClarificationOption,
@@ -430,7 +430,10 @@ function AssistantMessage({
               <dd>
                 {model.narrator === "deterministic"
                   ? "deterministic - rendered from the evidence without a model"
-                  : "Workers AI, checked against the evidence (consistency filter)"}
+                  : "facts rendered deterministically; Workers AI adds the" +
+                    " explanation below them, checked against the evidence" +
+                    " (consistency filter; model text may carry no dates or" +
+                    " numbers)"}
               </dd>
             </div>
             {narratorNote && (
@@ -449,9 +452,7 @@ function AssistantMessage({
               <div className="fact-row">
                 <dt>tokens</dt>
                 <dd>
-                  {Object.entries(model.usage)
-                    .map(([k, v]) => `${k} ${v}`)
-                    .join(" · ")}
+                  {usageEntries(model.usage).join(" · ")}
                 </dd>
               </div>
             )}
