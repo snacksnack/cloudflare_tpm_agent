@@ -150,8 +150,12 @@ routes is reachable without a session. Sessions are HMAC-signed (HttpOnly
 again inside the Durable Object** on every mutating call, the UI renders
 the server's refusals rather than hiding buttons, and all tab state is
 keyed by identity, so nothing survives a logout into another user's
-session. State-changing requests that a browser attributes to a cross-site
-origin are refused outright (CSRF backstop on top of the SameSite cookie).
+session. On top of the SameSite cookie, state-changing requests must show
+same-origin evidence: a present `Origin` header must match this host
+exactly (which also refuses same-site-but-cross-origin senders and `null`),
+otherwise `Sec-Fetch-Site` must say `same-origin`/`none`, and a
+cookie-authenticated request with neither header is refused - scripts use
+`Authorization: Bearer`, which carries no ambient credential and is exempt.
 
 The server picks one of two identity sources (`GET /api/auth/mode`), and
 the login screen follows:
@@ -160,8 +164,9 @@ the login screen follows:
 `OKTA_CLIENT_SECRET` are set).** Authorization-code + PKCE against the
 tenant: state, nonce, and the PKCE verifier ride in a signed short-lived
 cookie across the redirect; the callback exchanges the code and validates
-the ID token against the tenant's JWKS (issuer, audience, nonce, RS256
-signature) before any claim is trusted. Okta groups map to the roles -
+the ID token against the tenant's JWKS before any claim is trusted
+(issuer, audience, nonce; the RS256 signature is checked by the runtime's
+WebCrypto - no hand-rolled cryptography). Okta groups map to the roles -
 `program-copilot-viewer` / `-planner` / `-approver` by default
 (`OKTA_GROUP_*` vars override), highest rank wins, and **no mapped group
 means no access**. The Okta `sub` is the audit identity on scenarios,

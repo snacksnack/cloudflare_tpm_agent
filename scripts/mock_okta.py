@@ -11,7 +11,10 @@ It implements just enough of Okta's org-authorization-server surface:
 
   GET  /oauth2/v1/authorize  - immediately redirects back with a code
                                (append &mock_groups=a,b to choose the
-                               groups claim; default program-copilot-planner)
+                               groups claim; default program-copilot-planner;
+                               append &mock_tamper=signature to corrupt the
+                               ID token's signature, for exercising the
+                               Worker's live rejection path)
   POST /oauth2/v1/token      - verifies the PKCE code_verifier against the
                                challenge, returns a signed id_token
   GET  /oauth2/v1/keys       - the JWKS for the run's generated RSA key
@@ -69,7 +72,7 @@ def jwks():
     }
 
 
-def sign_id_token(issuer, nonce, groups):
+def sign_id_token(issuer, nonce, groups, tamper=False):
     now = int(time.time())
     header = {"alg": "RS256", "kid": KID, "typ": "JWT"}
     claims = {
@@ -90,6 +93,8 @@ def sign_id_token(issuer, nonce, groups):
     signature = KEY.sign(
         signing_input.encode("ascii"), padding.PKCS1v15(), hashes.SHA256()
     )
+    if tamper:
+        signature = bytes([signature[0] ^ 0x01]) + signature[1:]
     return f"{signing_input}.{b64url(signature)}"
 
 
@@ -130,6 +135,7 @@ class Handler(BaseHTTPRequestHandler):
                     if g
                 ]
                 or DEFAULT_GROUPS,
+                "tamper": params.get("mock_tamper") == "signature",
             }
             location = (
                 f"{params['redirect_uri']}?"
@@ -170,7 +176,10 @@ class Handler(BaseHTTPRequestHandler):
                 "expires_in": 3600,
                 "access_token": secrets.token_urlsafe(16),
                 "id_token": sign_id_token(
-                    issuer, pending["nonce"], pending["groups"]
+                    issuer,
+                    pending["nonce"],
+                    pending["groups"],
+                    tamper=pending["tamper"],
                 ),
             }
         )

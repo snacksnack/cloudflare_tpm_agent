@@ -103,3 +103,81 @@ def test_has_role_rejects_missing_or_unknown_actor():
     assert auth.has_role(None, "viewer") is False
     assert auth.has_role({}, "viewer") is False
     assert auth.has_role({"role": "root"}, "viewer") is False
+
+
+# ---------------------------------------------------------------------------
+# CSRF evidence check (RC1-716): Origin first, Sec-Fetch-Site second,
+# cookie-authenticated requests with neither header fail closed.
+# ---------------------------------------------------------------------------
+
+ORIGIN = "http://localhost:8787"
+
+
+def csrf(method="POST", origin=None, sfs=None, cookie=True, request_origin=ORIGIN):
+    return auth.csrf_check(method, request_origin, origin, sfs, cookie)
+
+
+def test_csrf_reads_are_exempt():
+    assert csrf(method="GET", origin="https://evil.example.com") is None
+    assert csrf(method="HEAD", sfs="cross-site") is None
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_csrf_guards_every_mutating_method(method):
+    assert csrf(method=method, origin="https://evil.example.com") is not None
+
+
+def test_csrf_matching_origin_passes():
+    assert csrf(origin="http://localhost:8787") is None
+    # Case and trailing-slash tolerant, nothing more.
+    assert csrf(origin="HTTP://LOCALHOST:8787/") is None
+
+
+def test_csrf_cross_origin_rejected():
+    assert "does not match" in csrf(origin="https://evil.example.com")
+
+
+def test_csrf_same_site_but_cross_origin_rejected():
+    # Another subdomain of the same site: SameSite=Lax cookies WOULD ride
+    # along and Sec-Fetch-Site would say "same-site" - the Origin check is
+    # what refuses it.
+    assert (
+        csrf(
+            origin="https://other.copilot.example.com",
+            request_origin="https://copilot.example.com",
+        )
+        is not None
+    )
+    # Same host, different port, is also a different origin.
+    assert (
+        csrf(origin="http://localhost:9999", request_origin="http://localhost:8787")
+        is not None
+    )
+
+
+def test_csrf_null_origin_rejected():
+    assert csrf(origin="null") is not None
+
+
+def test_csrf_origin_outranks_sec_fetch_site():
+    # A lying pair: Origin mismatch is refused even if SFS says same-origin.
+    assert csrf(origin="https://evil.example.com", sfs="same-origin") is not None
+
+
+def test_csrf_sec_fetch_site_fallback():
+    assert csrf(sfs="same-origin") is None
+    assert csrf(sfs="none") is None  # user-typed navigation
+    assert csrf(sfs="same-site") is not None  # sibling origin: refused
+    assert csrf(sfs="cross-site") is not None
+
+
+def test_csrf_missing_headers_fail_closed_for_cookie_auth():
+    error = csrf(cookie=True)
+    assert error is not None
+    assert "Bearer" in error  # the refusal tells scripts the supported path
+
+
+def test_csrf_missing_headers_allowed_without_ambient_credentials():
+    # Bearer clients (and unauthenticated requests, which 401 downstream)
+    # carry no ambient credential, so there is nothing to forge.
+    assert csrf(cookie=False) is None

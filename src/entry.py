@@ -18,8 +18,9 @@ OKTA_CLIENT_ID, and OKTA_CLIENT_SECRET are set, login is the
 authorization-code + PKCE flow against the tenant: /api/auth/okta/login
 redirects with state, nonce, and a PKCE challenge held in a signed
 short-lived cookie; the callback exchanges the code, validates the ID token
-against the tenant JWKS (issuer, audience, nonce, RS256 signature), maps
-Okta groups to the three roles, and issues the same signed session cookie.
+against the tenant JWKS (issuer, audience, nonce; the RS256 signature is
+checked by the runtime's WebCrypto), maps Okta groups to the three roles,
+and issues the same signed session cookie.
 Demo login stays only when no Okta config is present AND the host is local;
 partial config or a non-local host without Okta fails closed.
 
@@ -55,7 +56,7 @@ from workers import (
     WorkflowEntrypoint,
     fetch as outbound_fetch,
 )
-from js import Object
+from js import Object, crypto
 from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import auth
@@ -405,20 +406,26 @@ class Default(WorkerEntrypoint):
         params = parse_qs(url.query)
 
         try:
-            # Cross-site request forgery backstop for every state-changing
-            # route (RC1-716): session cookies are SameSite=Lax, and on top
-            # of that any browser-attributed cross-site mutation is refused
-            # outright. Non-browser clients (curl) send no Sec-Fetch-Site
-            # header and are unaffected; they authenticate per request.
-            if path.startswith("/api/") and request.method in (
-                "POST",
-                "PUT",
-                "DELETE",
-            ):
-                if (request.headers.get("Sec-Fetch-Site") or "") == "cross-site":
+            # Cross-site request forgery guard for every state-changing
+            # route (RC1-716, auth.csrf_check): Origin must match this host
+            # when present (also catches same-site-but-cross-origin and
+            # "null"), else Sec-Fetch-Site must be same-origin/none, else a
+            # cookie-authenticated mutation fails closed. Bearer-token
+            # clients carry no ambient credential and are exempt.
+            if path.startswith("/api/") and request.method in auth.MUTATING_METHODS:
+                error = auth.csrf_check(
+                    request.method,
+                    f"{url.scheme}://{url.netloc}",
+                    request.headers.get("Origin"),
+                    request.headers.get("Sec-Fetch-Site"),
+                    self._cookie_value(request, SESSION_COOKIE) is not None
+                    and not (request.headers.get("Authorization") or "").startswith(
+                        "Bearer "
+                    ),
+                )
+                if error:
                     return Response.json(
-                        {"error": "cross-site request refused", "code": "forbidden"},
-                        status=403,
+                        {"error": error, "code": "forbidden"}, status=403
                     )
             if path == "/api/health":
                 return Response.json(await self._health(request))
@@ -550,16 +557,20 @@ class Default(WorkerEntrypoint):
             f"{self._secure_suffix(request)}"
         )
 
+    @staticmethod
+    def _cookie_value(request, cookie_name):
+        cookie = request.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == cookie_name and value:
+                return value
+        return None
+
     def _session_token(self, request):
         header = request.headers.get("Authorization") or ""
         if header.startswith("Bearer "):
             return header.removeprefix("Bearer ")
-        cookie = request.headers.get("Cookie") or ""
-        for part in cookie.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == SESSION_COOKIE and value:
-                return value
-        return None
+        return self._cookie_value(request, SESSION_COOKIE)
 
     def _gate(self, request, operation):
         """First enforcement layer: verify the session and the operation's
@@ -745,12 +756,34 @@ class Default(WorkerEntrypoint):
         )
 
     def _txn_token(self, request):
-        cookie = request.headers.get("Cookie") or ""
-        for part in cookie.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == OIDC_TXN_COOKIE and value:
-                return value
-        return None
+        return self._cookie_value(request, OIDC_TXN_COOKIE)
+
+    @staticmethod
+    async def _webcrypto_verify(jwk, signing_input, signature):
+        """RS256 signature check via the Workers runtime's WebCrypto
+        (`crypto.subtle`) - the supported cryptographic implementation.
+        src/oidc.py pins the algorithm and selects the key before this is
+        called; a thrown import/verify error means an unusable key, which
+        counts as verification failure."""
+        algorithm = to_js({"name": "RSASSA-PKCS1-v1_5", "hash": "SHA-256"})
+        try:
+            key = await crypto.subtle.importKey(
+                "jwk",
+                to_js({"kty": jwk["kty"], "n": jwk["n"], "e": jwk["e"]}),
+                algorithm,
+                False,
+                to_js(["verify"]),
+            )
+            return bool(
+                await crypto.subtle.verify(
+                    "RSASSA-PKCS1-v1_5",
+                    key,
+                    _to_js(signature),
+                    _to_js(signing_input),
+                )
+            )
+        except Exception:
+            return False
 
     async def _fetch_jwks(self, config, force=False):
         jwks_url = oidc.endpoints(config["issuer"])["jwks"]
@@ -808,22 +841,24 @@ class Default(WorkerEntrypoint):
             return self._login_error_redirect(request, "token_exchange_failed")
         token_body = to_py(await token_response.json()) or {}
         id_token = token_body.get("id_token")
-        claims, error = oidc.validate_id_token(
+        claims, error = await oidc.validate_id_token(
             id_token,
             await self._fetch_jwks(config),
             config["issuer"],
             config["client_id"],
             txn["nonce"],
             time.time(),
+            self._webcrypto_verify,
         )
         if error == "unknown key id":  # Okta key rotation: refetch once
-            claims, error = oidc.validate_id_token(
+            claims, error = await oidc.validate_id_token(
                 id_token,
                 await self._fetch_jwks(config, force=True),
                 config["issuer"],
                 config["client_id"],
                 txn["nonce"],
                 time.time(),
+                self._webcrypto_verify,
             )
         if error:
             return self._login_error_redirect(request, "invalid_id_token")

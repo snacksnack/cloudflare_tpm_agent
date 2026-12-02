@@ -11,9 +11,11 @@ Decisions (ADR-003):
 - Endpoints are derived from the issuer (Okta's two documented authorization
   server layouts) instead of fetching the discovery document on every cold
   start.
-- ID-token signatures are verified in pure Python (RSASSA-PKCS1-v1_5 with
-  SHA-256, public-key operations only - no private-key or timing-sensitive
-  secret handling), against the tenant's JWKS fetched by the Worker.
+- ID-token signature verification is DELEGATED to a supported cryptographic
+  implementation: this module validates structure, pins the algorithm,
+  selects the JWKS key, and checks every claim, but the actual RS256 check
+  is an injected callable - WebCrypto (`crypto.subtle`) in the Worker, the
+  `cryptography` package in tests. No hand-rolled RSA.
 - Demo login is local-only: it engages only when NO Okta configuration is
   present AND the request host is localhost. Anywhere else, missing
   configuration fails closed - there is no login path at all.
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 from urllib.parse import urlencode, urlparse
 
@@ -43,9 +46,6 @@ SCOPES = "openid profile email groups"
 # A login transaction (state + nonce + PKCE verifier) must complete within
 # this window; it is signed with the same SESSION_SECRET as sessions.
 TRANSACTION_TTL_SECONDS = 600
-
-# DER prefix of the SHA-256 DigestInfo used by EMSA-PKCS1-v1_5 (RFC 8017).
-_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 CLOCK_LEEWAY_SECONDS = 60
 
@@ -217,51 +217,13 @@ def _decode_segment(segment):
     return auth._b64decode(segment)
 
 
-def _rsassa_pkcs1_v15_verify(n, e, message, signature):
-    """RSASSA-PKCS1-v1_5 verification with SHA-256 (RFC 8017 §8.2.2).
+def select_jwk(header, jwks):
+    """Pin the algorithm and pick the signing key. Returns (jwk, error).
 
-    Public-key operation only; the padded encoding is rebuilt in full and
-    compared, so no padding parsing happens on attacker-controlled bytes.
+    `alg` must be exactly RS256 - anything else (`none` included) is
+    rejected before any cryptographic code runs, closing the alg-confusion
+    hole regardless of what the verifier implementation would accept.
     """
-    k = (n.bit_length() + 7) // 8
-    if len(signature) != k:
-        return False
-    s = int.from_bytes(signature, "big")
-    if s >= n:
-        return False
-    em = pow(s, e, n).to_bytes(k, "big")
-    digest_info = _SHA256_DIGEST_INFO + hashlib.sha256(message).digest()
-    ps_len = k - len(digest_info) - 3
-    if ps_len < 8:
-        return False
-    expected = b"\x00\x01" + b"\xff" * ps_len + b"\x00" + digest_info
-    return hmac.compare_digest(em, expected)
-
-
-def _jwk_to_ints(jwk):
-    n = int.from_bytes(auth._b64decode(jwk["n"]), "big")
-    e = int.from_bytes(auth._b64decode(jwk["e"]), "big")
-    return n, e
-
-
-def validate_id_token(token, jwks, issuer, client_id, nonce, now):
-    """Validate an Okta ID token. Returns (claims, error): one is None.
-
-    Checks, in order: JWS structure, alg is exactly RS256 (anything else,
-    `none` included, is rejected before any cryptography), signing key by
-    `kid` in the JWKS, RSA signature, then the claims: iss, aud, exp, iat,
-    and the nonce bound to this login transaction.
-    """
-    parts = (token or "").split(".")
-    if len(parts) != 3:
-        return None, "malformed id_token"
-    header_b64, payload_b64, signature_b64 = parts
-    try:
-        header = json.loads(_decode_segment(header_b64))
-        claims = json.loads(_decode_segment(payload_b64))
-        signature = _decode_segment(signature_b64)
-    except (ValueError, json.JSONDecodeError):
-        return None, "malformed id_token"
     if header.get("alg") != "RS256":
         return None, f"unsupported alg {header.get('alg')!r}"
     kid = header.get("kid")
@@ -275,12 +237,44 @@ def validate_id_token(token, jwks, issuer, client_id, nonce, now):
     )
     if key is None:
         return None, "unknown key id"
-    try:
-        n, e = _jwk_to_ints(key)
-    except (KeyError, ValueError):
+    if not key.get("n") or not key.get("e"):
         return None, "invalid signing key"
+    return key, None
+
+
+async def validate_id_token(
+    token, jwks, issuer, client_id, nonce, now, verify_signature
+):
+    """Validate an Okta ID token. Returns (claims, error): one is None.
+
+    Checks, in order: JWS structure, alg pinned to RS256 and signing key
+    selected by `kid` (select_jwk), the RS256 signature, then the claims:
+    iss, aud, exp, iat, and the nonce bound to this login transaction.
+
+    `verify_signature(jwk, signing_input, signature) -> bool` is the
+    supported cryptographic implementation doing the actual RSA check -
+    WebCrypto in the Worker, the `cryptography` package in tests. It may be
+    sync or async; it is only ever called with a key this module selected,
+    and nothing after it runs unless it returns True.
+    """
+    parts = (token or "").split(".")
+    if len(parts) != 3:
+        return None, "malformed id_token"
+    header_b64, payload_b64, signature_b64 = parts
+    try:
+        header = json.loads(_decode_segment(header_b64))
+        claims = json.loads(_decode_segment(payload_b64))
+        signature = _decode_segment(signature_b64)
+    except (ValueError, json.JSONDecodeError):
+        return None, "malformed id_token"
+    key, error = select_jwk(header, jwks)
+    if error:
+        return None, error
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    if not _rsassa_pkcs1_v15_verify(n, e, signing_input, signature):
+    verified = verify_signature(key, signing_input, signature)
+    if inspect.isawaitable(verified):
+        verified = await verified
+    if not verified:
         return None, "invalid signature"
     if claims.get("iss") != issuer:
         return None, "issuer mismatch"

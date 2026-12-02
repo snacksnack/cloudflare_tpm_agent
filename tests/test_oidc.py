@@ -2,17 +2,26 @@
 transaction, ID-token validation, and group-to-role mapping.
 
 These are MOCKED-identity tests: ID tokens are signed here with a locally
-generated RSA key (`cryptography`, test-only dependency), so the pure
-verifier in src/oidc.py is exercised against real RS256 signatures - but no
-test talks to a live Okta tenant. The live walkthrough is tracked separately
-(README "Okta OIDC authentication").
+generated RSA key, so src/oidc.py's validation orchestration is exercised
+against real RS256 signatures - but no test talks to a live Okta tenant.
+The live walkthrough is tracked separately (README "Okta OIDC
+authentication").
+
+src/oidc.py delegates the actual RSA check to an injected supported
+implementation (WebCrypto in the Worker). Tests inject an equivalent
+verifier built on `cryptography` (test-only dependency), so both signing
+and verification here use a vetted library, and the orchestration tests
+additionally pin that the verifier is never reached on algorithm or key
+failures and that claims are never read on signature failure.
 """
 
+import asyncio
 import base64
 import json
 import time
 
 import pytest
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -239,9 +248,33 @@ def test_transaction_expiry_and_tamper():
 # ---------------------------------------------------------------------------
 
 
-def validate(token, jwks_doc=None, nonce=NONCE, now=NOW + 60):
-    return oidc.validate_id_token(
-        token, jwks_doc or jwks(), ISSUER, CLIENT_ID, nonce, now
+def crypto_verify(jwk, signing_input, signature):
+    """The injected supported implementation for tests: `cryptography`'s
+    RS256 verification over the JWK's public numbers - the test-side
+    equivalent of the Worker's WebCrypto verifier."""
+    n = int.from_bytes(auth._b64decode(jwk["n"]), "big")
+    e = int.from_bytes(auth._b64decode(jwk["e"]), "big")
+    public_key = rsa.RSAPublicNumbers(e, n).public_key()
+    try:
+        public_key.verify(
+            signature, signing_input, padding.PKCS1v15(), hashes.SHA256()
+        )
+        return True
+    except InvalidSignature:
+        return False
+
+
+def validate(token, jwks_doc=None, nonce=NONCE, now=NOW + 60, verify=None):
+    return asyncio.run(
+        oidc.validate_id_token(
+            token,
+            jwks_doc or jwks(),
+            ISSUER,
+            CLIENT_ID,
+            nonce,
+            now,
+            verify or crypto_verify,
+        )
     )
 
 
@@ -267,15 +300,56 @@ def test_wrong_key_rejected():
     assert error == "invalid signature"
 
 
-def test_alg_none_and_hs256_rejected_before_any_crypto():
+def test_alg_none_and_hs256_rejected_before_the_verifier_runs():
+    calls = []
+
+    def recording_verify(jwk, signing_input, signature):
+        calls.append(jwk)
+        return crypto_verify(jwk, signing_input, signature)
+
     for alg in ("none", "HS256", "RS512"):
-        _, error = validate(make_jwt(claims(), alg=alg))
+        _, error = validate(make_jwt(claims(), alg=alg), verify=recording_verify)
         assert error == f"unsupported alg {alg!r}"
+    assert calls == []  # alg pinning happens before any cryptographic code
 
 
-def test_unknown_kid_rejected():
-    _, error = validate(make_jwt(claims(), kid="rotated-away"))
+def test_unknown_kid_rejected_before_the_verifier_runs():
+    calls = []
+
+    def recording_verify(jwk, signing_input, signature):
+        calls.append(jwk)
+        return True  # even an always-accepting verifier cannot save it
+
+    _, error = validate(make_jwt(claims(), kid="rotated-away"), verify=recording_verify)
     assert error == "unknown key id"
+    assert calls == []
+
+
+def test_signature_failure_short_circuits_before_claims():
+    # Tampered signature AND a hostile issuer: the error must be the
+    # signature, proving no claim is read from an unverified token.
+    token = make_jwt(
+        claims(iss="https://evil.example.com"), tamper_signature=True
+    )
+    _, error = validate(token)
+    assert error == "invalid signature"
+
+
+def test_async_verifier_supported():
+    async def async_verify(jwk, signing_input, signature):
+        return crypto_verify(jwk, signing_input, signature)
+
+    got, error = validate(make_jwt(claims()), verify=async_verify)
+    assert error is None and got["sub"] == "00u-test-subject"
+    _, error = validate(make_jwt(claims(), tamper_signature=True), verify=async_verify)
+    assert error == "invalid signature"
+
+
+def test_jwk_missing_modulus_rejected():
+    doc = jwks()
+    del doc["keys"][0]["n"]
+    _, error = validate(make_jwt(claims()), jwks_doc=doc)
+    assert error == "invalid signing key"
 
 
 @pytest.mark.parametrize(

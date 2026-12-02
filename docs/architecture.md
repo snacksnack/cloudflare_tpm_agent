@@ -100,9 +100,14 @@ in sync.
 
 All routes require a session except `/api/health`, `/api/auth/*`, and the
 bearer-token admin routes. Sessions ride in an `HttpOnly; SameSite=Lax`
-cookie (`Secure` on https) or as `Authorization: Bearer`; on top of the
-SameSite cookie, every state-changing `/api/*` request a browser attributes
-to a cross-site origin (`Sec-Fetch-Site: cross-site`) is refused outright.
+cookie (`Secure` on https) or as `Authorization: Bearer`. On top of the
+SameSite cookie, every state-changing `/api/*` request must show
+same-origin evidence (`auth.csrf_check`): a present `Origin` header must
+match this host exactly (refusing cross-site, same-site-but-cross-origin,
+and `null` senders), otherwise `Sec-Fetch-Site` must be
+`same-origin`/`none`, and a cookie-authenticated request with neither
+header is refused - bearer-token requests carry no ambient credential and
+are exempt.
 
 | Route | What it answers |
 |---|---|
