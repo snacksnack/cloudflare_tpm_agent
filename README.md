@@ -62,11 +62,14 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
 
 1. **Ask a question.** Sign in as **Demo Planner**. In **Chat**, ask
    *"What's the status of the fleet telemetry epic?"* The answer cites
-   record ids; clicking a citation opens the record in the evidence panel,
-   which shows the deterministic facts separately from the prose. The
-   narrator label on the answer reads `deterministic rendering - no model`
-   under the offline config (see
-   [Verified vs outstanding](#whats-verified-and-whats-outstanding)).
+   record ids; the evidence panel shows the authoritative facts in a view
+   shaped to the question (a fact grid, comparison table, dependency tree,
+   or before/after list), with the raw data behind a **Raw evidence**
+   disclosure. Clicking a citation opens the record. Each answer carries
+   one provenance tag - `computed` under the offline config (see
+   [Verified vs outstanding](#whats-verified-and-whats-outstanding)) - and
+   an always-visible "as of · revision · sources" line, with the narrator
+   details one **Details** disclosure away.
 2. **Simulate a slip.** Ask *"If PC-23 slips 10 working days, what moves?"*
    The engine evaluates the what-if and the answer summarizes the impact
    with citations.

@@ -403,26 +403,17 @@ a {
   color: var(--ink-soft);
 }
 
-.chip-grounded {
-  color: var(--ink);
-  border-color: var(--ink-soft);
+/* RC1-721: one provenance/narrator tag per answer. `computed` is quiet ink,
+   the model tag is blue ("look here": the one answer a model narrated),
+   refusals keep the risk color. */
+.chip-provenance {
+  font-weight: 700;
 }
 
-.chip-refusal,
-.chip-ungrounded {
-  color: var(--risk);
-  border-color: var(--risk);
-}
-
+.chip-computed,
 .chip-clarification {
   color: var(--ink);
   border-color: var(--ink-soft);
-}
-
-.chip-deterministic {
-  color: var(--ink);
-  border-color: var(--ink-soft);
-  font-weight: 700;
 }
 
 .chip-model {
@@ -430,13 +421,35 @@ a {
   border-color: var(--blue);
 }
 
-.narrator-note {
-  font-size: 0.75rem;
+.chip-refused,
+.chip-ungrounded {
+  color: var(--risk);
+  border-color: var(--risk);
+}
+
+.meta-quiet {
+  font-size: 0.68rem;
   color: var(--ink-soft);
-  background: var(--panel);
+  align-self: center;
+}
+
+.turn-details {
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+
+.turn-details > summary {
+  cursor: pointer;
+  color: var(--ink-soft);
+  padding: 0.1rem 0.2rem;
+}
+
+.turn-details[open] {
+  flex-basis: 100%;
   border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 0.3rem 0.6rem;
+  background: var(--panel);
+  padding: 0.3rem 0.5rem;
   max-width: 44rem;
 }
 
@@ -584,6 +597,260 @@ a {
 
 .fact-null {
   color: var(--ink-soft);
+}
+
+/* RC1-721: question-shaped evidence views ---------------------------------
+   Structured authoritative facts per question type; the raw tree sits
+   behind the .raw-evidence disclosure. Dates are formatted for display
+   only; the ISO value rides in the title attribute. */
+
+.ev-view {
+  display: grid;
+  gap: 0.7rem;
+  font-size: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.75rem 0.9rem;
+}
+
+.ev-title {
+  margin: 0;
+  font-weight: 700;
+}
+
+.ev-subhead {
+  margin: 0;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.15rem;
+}
+
+.ev-key {
+  font-weight: 700;
+}
+
+/* Label-over-value fact grid (the mockup's STATUS / OWNER / DUE cells). */
+.ev-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.6rem 0.9rem;
+}
+
+.ev-cell dt {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+}
+
+.ev-cell dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ev-caveat {
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+
+.ev-caveat p {
+  margin: 0;
+}
+
+.ev-caveat ul,
+.ev-caveat-list {
+  margin: 0.2rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--ink-soft);
+}
+
+.ev-deps {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.ev-note {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+
+/* Epic comparison table */
+
+.ev-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.76rem;
+}
+
+.ev-table th,
+.ev-table td {
+  text-align: left;
+  padding: 0.3rem 0.5rem 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.ev-table thead th {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  border-bottom: 2px solid var(--line-strong);
+}
+
+.ev-table tbody th {
+  font-weight: 700;
+}
+
+/* Dependency chain */
+
+.ev-dep-direction {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.ev-dep-heading {
+  margin: 0;
+  font-weight: 700;
+}
+
+.ev-dep-tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.ev-dep-status {
+  color: var(--ink-soft);
+}
+
+.ev-dep-unresolved {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+/* Before/after */
+
+.ev-ba-changes ul,
+.ev-ba-notes {
+  margin: 0.2rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.ev-ba-notes {
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+}
+
+.ev-ba-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.ev-ba-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: baseline;
+}
+
+.ev-ba-milestone {
+  font-weight: 700;
+}
+
+.ev-ba-secondary {
+  margin: 0.15rem 0 0;
+  padding-left: 1.2rem;
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+
+.ev-lower-bound {
+  font-size: 0.7rem;
+  color: var(--ink-soft);
+}
+
+.ev-absorbed {
+  margin: 0;
+  font-weight: 700;
+}
+
+.ev-proposal {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 0.5rem;
+}
+
+/* Milestone forecasts */
+
+.ev-milestones {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.8rem;
+}
+
+.ev-milestone {
+  display: grid;
+  gap: 0.4rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.6rem;
+}
+
+.ev-milestone:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+/* Critical path */
+
+.ev-cp-chain {
+  margin: 0;
+  font-weight: 700;
+}
+
+.ev-cp-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+}
+
+/* Shared panel pieces */
+
+.ev-sources {
+  margin: 0.8rem 0 0;
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+}
+
+.raw-evidence {
+  margin-top: 0.8rem;
+  font-size: 0.78rem;
+}
+
+.raw-evidence > summary {
+  cursor: pointer;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.raw-evidence[open] {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.5rem 0.7rem;
 }
 
 @media (max-width: 900px) {

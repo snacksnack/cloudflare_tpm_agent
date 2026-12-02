@@ -163,3 +163,56 @@ diffs, and narration validator are untouched.
   server (Worker and Durable Object), and server refusals render
   verbatim. A viewer can evaluate what-ifs; planner saves and proposes;
   approver decides.
+
+## Evidence views and answer formatting (RC1-721)
+
+Every chat answer reads as: a concise prose lead (the narration), one
+provenance/narrator tag, an always-visible grounding line, a
+question-shaped evidence view, and the raw data one disclosure away. The
+backend contract and the narration validator (`src/chat.py`) are
+untouched; everything below is presentation in `web/src/evidenceLib.ts`
+(pure, vitest-pinned) and `web/src/EvidenceView.tsx`.
+
+- **One tag per answer.** `computed` (deterministic rendering), or
+  `AI-narrated · <model id>` in blue - the one place the mockup's rule
+  "blue means look here" marks model prose. Refusals (`refused`, risk
+  color), clarifications, and ungrounded answers keep their own single
+  state tag. The narrator explanation (why no model ran, fallback
+  reason) is said once, under the answer's **Details** disclosure, next
+  to intent, model/gateway ids, token usage, and a line naming fixture
+  seed / data digest / schema version as absent from the chat payload
+  (identified, not computed client-side).
+- **The grounding line stays visible**: "as of {date} · revision {n} ·
+  {k} sources" under every answer, so each one reads as grounded and
+  reproducible without opening anything.
+- **Question-shaped evidence views**, one per question type, rendered in
+  the evidence panel for the selected answer (`buildEvidenceView`):
+  story facts (status/owner/epic/due/forecast/estimate grid, C1-C3),
+  epic comparison (program overview table, C1), dependency chains
+  (indented upstream/downstream trees with unresolved keys, C4),
+  scenario before/after (record rows with `before → after` dates and
+  calendar-day moves, C5/C6), milestone forecasts (C10), and the
+  critical path (C8). The epic comparison keeps the store's own order;
+  the mockup's risk-ranked ordering is marked "needs scope" there and
+  stays deferred.
+- **Dates are formatted in the UI only.** Structured evidence fields
+  render as "Jan 21" (year added when it differs from the as-of year),
+  with the ISO value in the `title` attribute. Narrated prose keeps ISO
+  dates: the backend validator still requires them and is not loosened.
+- **Caveats and distinctions survive formatting.** Lower bounds keep `≥`
+  plus a "lower bound only" / "from known work only" label; incomplete
+  forecasts render "not available" plus the engine's reason codes
+  (`labelForCode`, verbatim fallback); the critical-path view prints the
+  engine's dependency-only note verbatim, keeping it distinct from the
+  capacity-constrained forecasts; milestone states reuse the board's
+  four-state vocabulary. The only derived numbers are calendar-day
+  differences between two payload dates (the computation boundary
+  above).
+- **Citations stay restricted.** A record key is clickable only when the
+  backend listed it in the response's `citations`; everything else
+  renders as plain text, in the views exactly as in the prose.
+- **Unknown shapes fall back readably.** A view builder returns null the
+  moment the evidence doesn't match the shape it expects (field by
+  field), and the panel renders the generic fact tree instead - shown,
+  never hidden or misrendered. When a view does render, the same tree
+  sits behind a closed-by-default "Raw evidence" disclosure.

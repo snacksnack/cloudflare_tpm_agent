@@ -1,3 +1,5 @@
+import { buildEvidenceView } from "./evidenceLib";
+import EvidenceView from "./EvidenceView";
 import type { AssistantTurn } from "./types";
 
 export type InspectorState =
@@ -75,11 +77,69 @@ export default function EvidencePanel({
         </p>
       )}
       {response && hasEvidence && (
-        <section className="evidence-body">
-          <FactTree value={response.evidence} citations={citations} onCite={onCite} />
-        </section>
+        <EvidenceBody
+          response={response}
+          citations={citations}
+          onCite={onCite}
+        />
       )}
     </aside>
+  );
+}
+
+/** RC1-721: the question-shaped evidence view, with the raw data tree one
+ * disclosure away. When no view matches the evidence shape, the raw tree
+ * is the rendering - a readable fallback, never a hidden one. */
+function EvidenceBody({
+  response,
+  citations,
+  onCite,
+}: {
+  response: AssistantTurn["response"];
+  citations: Set<string>;
+  onCite: (id: string) => void;
+}) {
+  const view = buildEvidenceView(response);
+  return (
+    <section className="evidence-body">
+      {view !== null ? (
+        <>
+          <EvidenceView
+            view={view}
+            citations={citations}
+            asOf={response.as_of_date}
+            onCite={onCite}
+          />
+          <details className="raw-evidence">
+            <summary>Raw evidence</summary>
+            <FactTree
+              value={response.evidence}
+              citations={citations}
+              onCite={onCite}
+            />
+          </details>
+        </>
+      ) : (
+        <FactTree
+          value={response.evidence}
+          citations={citations}
+          onCite={onCite}
+        />
+      )}
+      {response.citations.length > 0 && (
+        <p className="ev-sources">
+          Sources · {response.citations.length}:{" "}
+          {response.citations.map((id, index) => (
+            <span key={id}>
+              {index > 0 && " "}
+              <button className="citation" onClick={() => onCite(id)}>
+                {id}
+              </button>
+            </span>
+          ))}
+        </p>
+      )}
+    </section>
   );
 }
 
