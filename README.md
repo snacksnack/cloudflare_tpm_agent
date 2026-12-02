@@ -74,5 +74,6 @@ uv run pytest
 ## Docs
 
 - `docs/prd.md` - product requirements
+- `docs/scheduling.md` - scheduling engine conventions and worked example
 - `docs/adr/` - architecture decision records
 - `docs/prompt-history.md` - development prompt history (assignment requirement)

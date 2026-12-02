@@ -1,0 +1,157 @@
+# Scheduling conventions (RC1-706)
+
+The scheduling engine (`src/scheduler.py`) is pure Python: no I/O, no LLM,
+no Cloudflare imports. Same inputs always produce the same output. The
+adapter (`src/schedule_adapter.py`) converts the RC1-705 store into engine
+inputs. This page records the conventions both implement and the assumptions
+behind them.
+
+## Calendar and capacity
+
+- Date-only values with an explicit `as_of_date`; the working week is
+  Monday-Friday. Holidays and individual leave calendars are deferred.
+- One effort-day equals **480 minutes**. All effort is stored and computed
+  as integer minutes; nobody is assumed to have eight hours available per
+  weekday - availability comes only from the capacity calendar.
+- Each member's sprint capacity is distributed evenly across that sprint's
+  weekdays. The integer remainder is assigned one minute at a time to the
+  **earliest weekdays** (the stable, documented order).
+- `as_of_date` means the beginning of that date: its own capacity is still
+  available; strictly past dates supply none. Mid-sprint forecasts therefore
+  use only the capacity on remaining dates, never the full sprint budget
+  compressed into them.
+- Forecast finish is the last working date used. Finish-to-start successors
+  become eligible the **next working day**; same-day handoffs are out of
+  scope.
+- The forecast stops at the supplied capacity calendar's end (the horizon).
+  No future capacity is invented; work that overflows is reported as
+  overcommitment (`capacity_calendar_exhausted`), not given a date.
+
+## Total and remaining effort
+
+- Total estimated effort (`estimate_minutes`) and remaining effort
+  (`remaining_minutes`) are distinct; forecasts use remaining effort.
+- **Backlog:** missing remaining effort defaults to the total estimate, and
+  the result records the assumption (`remaining_defaulted_to_estimate`).
+- **In progress / in review:** a complete forecast requires explicit
+  remaining effort. Completion is never inferred from elapsed time or a
+  fixed percentage; without an explicit value the forecast is `incomplete`
+  with reason `missing_remaining_effort`.
+- **Blocked:** remaining effort is retained; blocker resolution is evaluated
+  separately. A known (in-graph) dependency yields eligibility when it
+  finishes; an external blocker with no known resolution makes the forecast
+  incomplete (`unknown_blocker_resolution`).
+- **Done:** zero remaining effort; the actual completion date is preserved.
+- A changed total estimate never silently overwrites explicit remaining
+  effort: explicit values (including `remaining_overrides` through the
+  adapter) are authoritative, and the estimate feeds only the backlog
+  default.
+
+### Day -> minute conversion from RC1-705
+
+RC1-705's fixtures and schema store effort in days (`estimate_days`,
+`capacity_days`). Rather than regenerate them, the adapter performs one
+explicit conversion: `minutes = round(days * 480)`, always an int (Workers
+RPC turns `3.0` into `3`; see ADR-001). The fixtures and their golden digest
+are unchanged. Because the RC1-705 data carries no explicit remaining
+effort, every in-progress/in-review fixture story forecasts as `incomplete`
+until an override supplies one - that is the convention working as intended
+(and it feeds C9 risk surfacing), not a data bug.
+
+## Resource-constrained forecast
+
+- One finite capacity budget per assignee; different assignees proceed
+  concurrently.
+- Each working day, eligible work (dependencies satisfied, no external
+  blocker, known remaining effort) is allocated each person's capacity in
+  this order: **already-started work first** (started in reality, or earlier
+  in the simulated schedule), then explicit priority (`P0` highest; missing
+  priority sorts after `P3`), then stable ticket-key order.
+- Started, non-blocked work is treated as factually underway even when a
+  recorded blocker is unfinished; the result records the
+  `started_overrides_dependencies` assumption.
+- This is a reproducible heuristic, not a claim of optimal resource
+  scheduling.
+- Overcommitment is reported separately from completion dates: overflow work
+  lists its remaining minutes at the horizon, and completing it requires
+  future capacity.
+
+## Date changes and scenarios
+
+`scheduler.apply_scenario` keeps three distinct change kinds, so the
+scenario store (RC1-707), chat (RC1-708), and review UI (RC1-710) can
+preserve the distinction:
+
+| Change | Input | Effect |
+|---|---|---|
+| Target change | `target_date_changes` | Due-date/target comparisons move (overdue, slip); effort and downstream scheduling do not |
+| Reported finish delay | `finish_delays` | A finish-not-before constraint relative to the **baseline forecast**; delays downstream eligibility without inventing effort or consuming capacity |
+| Additional work | `added_effort_minutes` | Increases remaining effort and consumes capacity |
+
+Ambiguous wording ("push it out a week") is clarified by the chat layer,
+never guessed by the engine. The result carries baseline, scenario, and a
+field-level diff.
+
+## Unknowns and forecast quality
+
+- Missing estimates are never silently treated as zero. Results carry
+  structured reason codes: `missing_remaining_effort`,
+  `unknown_blocker_resolution`, `missing_assignee_capacity`,
+  `capacity_calendar_exhausted`, `dependency_cycle`,
+  `upstream_forecast_incomplete`.
+- Uncertainty propagates: dependents of unforecastable work are
+  `incomplete`; dependents of assumption-based work are at best
+  `assumption_dependent`; forecasts for people who also hold
+  unknown-remaining work are flagged `unknown_competing_work`.
+- A milestone with unknown required work returns an **incomplete** forecast.
+  The known-work date is exposed only as `known_work_finish` with
+  `known_work_is_lower_bound: true` - never as the full completion forecast.
+- Forecast quality is evidence completeness - `complete`,
+  `assumption_dependent`, or `incomplete` with reasons - not an unsupported
+  probability.
+
+## Dependency-only critical path and slack
+
+Calculated and labeled separately from the resource-constrained forecast.
+Durations assume one dedicated 480-minute effort-day per working day
+(`ceil(remaining / 480)`), ignoring shared capacity, sprint boundaries, and
+external blockers - recorded in the result as the
+`dependency_only_full_day_duration` assumption. Dependency slack is **not**
+a guarantee that a slip is harmless under shared capacity; the
+resource-constrained forecast is the arbiter of dates.
+
+## Worked example
+
+Two people; `as_of_date` Monday 2026-12-07. Ana has 480 minutes/day, Ben
+240 minutes/day (half-time), Monday-Friday. Milestone M targets Thursday
+2026-12-10 and gates all four stories.
+
+| Story | Assignee | Status | Estimate | Remaining | Depends on |
+|---|---|---|---|---|---|
+| T-1 | ana | in_progress | 960 | 480 (explicit) | - |
+| T-2 | ana | backlog | 960 | defaulted to 960 | T-1 |
+| T-3 | ben | backlog | 480 | defaulted to 480 | - |
+| T-4 | ben | backlog | 480 | defaulted to 480 | T-2 |
+
+Resource-constrained forecast:
+
+- **T-1** uses Ana's Monday: finishes Mon 12-07, `complete` (explicit
+  remaining).
+- **T-2** becomes eligible Tuesday (next working day after its blocker),
+  needs two of Ana's days: finishes Wed 12-09, `assumption_dependent`
+  (`remaining_defaulted_to_estimate`).
+- **T-3** needs 480 minutes at Ben's 240/day: Mon + Tue, finishes Tue 12-08.
+- **T-4** becomes eligible Thursday, needs two of Ben's half-days: finishes
+  Fri 12-11.
+- **Milestone M**: projected Fri 12-11 vs target Thu 12-10 -> `slip_days: 1`,
+  `assumption_dependent` (it inherits the backlog defaults).
+
+Dependency-only view (full-day durations: T-1 = 1d, T-2 = 2d, T-3 = 1d,
+T-4 = 1d): critical path T-1 -> T-2 -> T-4 (slack 0), T-3 has 3 days of
+dependency slack. Note the divergence from the capacity view - T-4's
+dependency-only earliest finish is Thu, but Ben's half-time capacity makes
+the real forecast Friday. That is exactly why dependency slack is never
+quoted as schedule safety.
+
+This example is executable: `tests/test_scheduling_docs.py` runs it and
+asserts every number above.
