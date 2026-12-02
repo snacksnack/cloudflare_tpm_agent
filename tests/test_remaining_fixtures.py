@@ -27,6 +27,9 @@ class Sqlite3Adapter:
     def __init__(self, conn):
         self.conn = conn
         self.conn.row_factory = sqlite3.Row
+        # The Durable Object's SQLite enforces foreign keys; stdlib
+        # sqlite3 does not by default. Keep the twin honest.
+        self.conn.execute("PRAGMA foreign_keys = ON")
 
     def exec(self, query, *params):
         cursor = self.conn.execute(query, params)

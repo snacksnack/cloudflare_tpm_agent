@@ -152,3 +152,21 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > I agree with a second commit on PR #3.
 
 *Outcome:* Second commit on `rc1-706-scheduler`: deterministic owner-report fixture `src/remaining_fixtures.py` (seven hand-chosen reports, own golden digest; PC-16 and PC-32 deliberately unreported), `remaining_reports` table seeded through the sink/DO/seed-script paths, adapter merges reports as explicit remaining effort with `remaining_source` provenance (`override` > `owner_report` > `done` > `estimate_default` > unknown) echoed by the engine. RC1-705 program fixture digest untouched (pinned by a test). What-if tests: a five-working-day PC-23 slip is absorbed by Marcus's other started work (empty downstream diff), a ten-day slip pushes PC-24. 11 new tests; suite at 98. RC1-707 scope gains the persist-and-audit line for remaining-effort changes.
+
+### 22. PR #3 merged
+
+> ok. i merged pr #3.
+
+*Outcome:* Post-merge cleanup: main synced, story branch deleted, CI on main verified green. RC1-706 marked Done. This entry rides along uncommitted until the next story branch's first commit, since main never takes direct commits.
+
+### 23. Session close
+
+> ok. i'll close this session.
+
+*Outcome:* Session ends with RC1-706 Done (engine + owner-report fixtures, PR #3 merged). RC1-707 (scenarios, proposals, apply Workflow, server-side roles) starts in a new session.
+
+### 24. Start RC1-707 (new session)
+
+> Implement RC1-707 against the existing store and scheduler. Preserve the distinction between target-date changes, reported finish delays, and added effort. Persist scenario inputs, including remaining-effort overrides, and bind proposals to an exact change set and source revision. Enforce viewer/planner/approver permissions in the Worker and Durable Object. Coordinate application through ApplyChangesWorkflow, with atomic state and audit updates in the Durable Object. Test stale-proposal rejection, duplicate application, Workflow retries, concurrent edits, and the permission matrix.
+
+*Outcome:* RC1-707 implemented on branch `rc1-707-scenarios-proposals-roles`. Engine: `apply_scenario` gains a fourth distinct change kind, `remaining_overrides` (scenario-side explicit remaining effort; applied before added effort, ignored for done work). Store: `state_revision` counter, `finish_constraints` table (the persisted form of a reported finish delay), and proposal/scenario columns with idempotent migrations. New `src/auth.py` (HMAC-signed sessions, three seeded demo users, fail-closed) and `src/change_control.py` (scenario CRUD, revision-stamped reproducible evaluations, proposals binding normalized changes + resolved absolute mutations + computed impact to a `base_revision`, and the validate/snapshot/apply pipeline - atomic validate-then-write in one synchronous DO call, idempotent per apply_id, stale marking with audit). Worker routes for auth/whatif/scenarios/proposals; every route session-gated, roles enforced in the Worker and re-verified inside the DO; ApplyChangesWorkflow made real. The first live apply failed with SQLITE_CONSTRAINT_FOREIGNKEY - the DO's SQLite enforces foreign keys, stdlib sqlite3 does not by default - caught exactly by the precondition re-check (proposal marked stale, nothing half-applied silently); fixed by dropping the team FK on `remaining_reports.reported_by` (rebuild migration), FK-safe scenario deletion, and `PRAGMA foreign_keys = ON` in every test adapter; recorded in ADR-002. 107 new tests (suite 205): permission matrix, proposal lifecycle, stale rejection, duplicate application, Workflow-retry replay, concurrent approvals, tamper detection. Full flow verified live under `wrangler.offline.jsonc` (no Cloudflare account access): seed -> demo logins -> viewer 403 -> flagship what-if -> proposal -> approver apply via Workflow -> audit trail -> live stale + duplicate rejections.

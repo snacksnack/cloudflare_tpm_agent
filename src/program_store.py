@@ -94,17 +94,32 @@ SCHEMA_STATEMENTS = [
     # Owner-reported remaining effort (RC1-706). Seeded from
     # remaining_fixtures today; RC1-707 proposals will update it, with every
     # change appended to history_events for audit.
+    # reported_by is deliberately unconstrained: fixture reports carry team
+    # ids, while applied proposals (RC1-707) record the approving app user,
+    # who is not a team member. The DO's SQLite enforces foreign keys, so a
+    # REFERENCES team(id) here would reject proposal applies (found live;
+    # ensure_schema rebuilds pre-RC1-707 tables that still carry the FK).
     "CREATE TABLE IF NOT EXISTS remaining_reports ("
     "  story_key TEXT PRIMARY KEY REFERENCES stories(key),"
     "  remaining_minutes INTEGER NOT NULL,"
-    "  reported_by TEXT NOT NULL REFERENCES team(id),"
+    "  reported_by TEXT NOT NULL,"
+    "  reported_on TEXT NOT NULL)",
+    # Owner-reported finish constraints (RC1-707): "this will not finish
+    # before <date>". Persisted counterpart of the engine's finish_not_before
+    # input; written only by applied proposals, each write audited.
+    "CREATE TABLE IF NOT EXISTS finish_constraints ("
+    "  story_key TEXT PRIMARY KEY REFERENCES stories(key),"
+    "  not_before TEXT NOT NULL,"
+    "  reported_by TEXT NOT NULL,"
     "  reported_on TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS scenarios ("
     "  id TEXT PRIMARY KEY,"
     "  name TEXT NOT NULL,"
     "  created_by TEXT NOT NULL,"
     "  created_at TEXT NOT NULL,"
-    "  changes TEXT NOT NULL)",
+    "  changes TEXT NOT NULL,"
+    "  updated_by TEXT,"
+    "  updated_at TEXT)",
     "CREATE TABLE IF NOT EXISTS proposals ("
     "  id TEXT PRIMARY KEY,"
     "  scenario_id TEXT REFERENCES scenarios(id),"
@@ -115,14 +130,42 @@ SCHEMA_STATEMENTS = [
     "  decided_by TEXT,"
     "  decided_at TEXT,"
     "  changes TEXT NOT NULL,"
-    "  impact TEXT NOT NULL)",
+    "  impact TEXT NOT NULL,"
+    "  base_revision INTEGER,"
+    "  mutations TEXT,"
+    "  apply_id TEXT,"
+    "  snapshot TEXT,"
+    "  apply_result TEXT,"
+    "  applied_at TEXT,"
+    "  decision_note TEXT)",
 ]
+
+# Columns added to pre-RC1-707 databases. CREATE TABLE IF NOT EXISTS never
+# alters an existing table, so ensure_schema() backfills these idempotently
+# via PRAGMA table_info + ALTER TABLE ADD COLUMN (supported by both stdlib
+# sqlite3 and the Durable Object's SQL storage).
+COLUMN_MIGRATIONS = {
+    "scenarios": [
+        ("updated_by", "TEXT"),
+        ("updated_at", "TEXT"),
+    ],
+    "proposals": [
+        ("base_revision", "INTEGER"),
+        ("mutations", "TEXT"),
+        ("apply_id", "TEXT"),
+        ("snapshot", "TEXT"),
+        ("apply_result", "TEXT"),
+        ("applied_at", "TEXT"),
+        ("decision_note", "TEXT"),
+    ],
+}
 
 DATA_TABLES = [
     "proposals",
     "scenarios",
     "history_events",
     "remaining_reports",
+    "finish_constraints",
     "dependencies",
     "milestone_epics",
     "milestones",
@@ -138,6 +181,54 @@ DATA_TABLES = [
 def ensure_schema(db):
     for statement in SCHEMA_STATEMENTS:
         db.exec(statement)
+    for table, columns in COLUMN_MIGRATIONS.items():
+        existing = {row["name"] for row in db.exec(f"PRAGMA table_info({table})")}
+        for name, column_type in columns:
+            if name not in existing:
+                db.exec(f"ALTER TABLE {table} ADD COLUMN {name} {column_type}")
+    # Pre-RC1-707 remaining_reports constrained reported_by to team(id); the
+    # DO's SQLite enforces that, which would reject applied proposals
+    # recording app users as reporters. Rebuild without the constraint.
+    fk_rows = db.exec("PRAGMA foreign_key_list(remaining_reports)")
+    if any(row["from"] == "reported_by" for row in fk_rows):
+        db.exec(
+            "CREATE TABLE remaining_reports_rebuilt ("
+            "  story_key TEXT PRIMARY KEY REFERENCES stories(key),"
+            "  remaining_minutes INTEGER NOT NULL,"
+            "  reported_by TEXT NOT NULL,"
+            "  reported_on TEXT NOT NULL)"
+        )
+        db.exec(
+            "INSERT INTO remaining_reports_rebuilt"
+            " SELECT story_key, remaining_minutes, reported_by, reported_on"
+            " FROM remaining_reports"
+        )
+        db.exec("DROP TABLE remaining_reports")
+        db.exec("ALTER TABLE remaining_reports_rebuilt RENAME TO remaining_reports")
+
+
+# ---------------------------------------------------------------------------
+# State revision
+# ---------------------------------------------------------------------------
+#
+# A monotonically increasing counter over program state (stories, dates,
+# estimates, remaining reports, finish constraints). Every applied change
+# bumps it; proposals record the revision their impact was computed against
+# and refuse to apply once it moves (RC1-707 stale-proposal rejection).
+
+
+def get_revision(db):
+    rows = db.exec("SELECT value FROM meta WHERE key = 'state_revision'")
+    return json.loads(rows[0]["value"]) if rows else 0
+
+
+def bump_revision(db):
+    new = get_revision(db) + 1
+    db.exec("DELETE FROM meta WHERE key = 'state_revision'")
+    db.exec(
+        "INSERT INTO meta (key, value) VALUES ('state_revision', ?)", json.dumps(new)
+    )
+    return new
 
 
 def reset_data(db):
@@ -248,6 +339,9 @@ def seed(db, fixture):
 
     meta = dict(fixture["meta"])
     meta["fixture_digest"] = program_fixtures.fixture_digest(fixture)
+    # Fresh seed = revision 1. Seeding wipes scenarios and proposals too, so
+    # no proposal can survive into a reseeded program with a reset counter.
+    meta["state_revision"] = 1
     for key, value in meta.items():
         db.exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, json.dumps(value))
 
