@@ -155,7 +155,9 @@ describe("identity boundary", () => {
     // Build workspace state worth leaking: a scenario-builder row with a
     // typed story key.
     fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
-    fireEvent.click(await screen.findByRole("button", { name: "+ Add change" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "+ Report a finish delay" }),
+    );
     fireEvent.change(screen.getByLabelText("Target for row 1"), {
       target: { value: "PC-99" },
     });

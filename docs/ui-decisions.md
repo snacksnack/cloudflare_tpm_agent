@@ -119,3 +119,47 @@ all presentational and vitest-covered:
 panel names fixture seed / data digest / schema version as absent from the
 board payload rather than computing stand-ins in the UI. If a future ticket
 wants them rendered, the API grows them first.
+
+## Guided scenario and proposal workflow (RC1-719)
+
+The what-if loop reads as one progression: **define → review → save or
+propose**, with a stepper naming the three steps and what each holds.
+Review and decision views build on the foundations above; the engine,
+diffs, and narration validator are untouched.
+
+- **Evaluation is explicit.** A change set is evaluated only when the
+  Evaluate button is pressed - no automatic preview, no hover evaluation
+  (the mockup's live-preview and calendar-hover behaviors are deferred
+  scope). The finish-delay card offers working days or a date picker
+  behind the same explicit Evaluate.
+- **The four change kinds stay distinct** in the UI as four separate "add
+  a change" buttons and four card layouts: a target-date move, a finish
+  delay, added effort, and a remaining-effort override never convert into
+  one another (mirroring the engine's rule).
+- **Assumptions come before impact.** The review step opens with
+  "Assumptions behind these dates": the scenario run's assumption codes
+  (verbatim via `labelForCode`), the incomplete-forecast caveat naming
+  lower-bound milestones, and the diff's side-effect notes - read the
+  caveats, then the dates. Lower bounds keep their `≥` and "lower bound
+  only" label everywhere they appear.
+- **Before/after uses existing engine output.** Milestone rows, the
+  dependency-only critical-path chips (labeled as separate from the
+  capacity-constrained forecast), and the story timelines (outlined =
+  baseline, filled = scenario, blue fill = on the dependency-only
+  critical path) all render the evaluation's two runs and stored diff;
+  the exact field changes stay one disclosure away.
+- **Saving a draft is distinct from proposing.** Step 3 presents them as
+  two cards: a draft keeps the scenario and changes nothing; a proposal
+  binds to the evaluated revision and waits for an approver. Applying
+  stays on the Proposals tab, whose decision box explains the apply
+  (revision check, snapshot, N changes + audit events in one
+  transaction). Stale proposals are pre-flagged in the list ("built on
+  rev N") and in the detail; the server's 409 remains the authority.
+- **Role-disabled actions explain why.** Buttons a session's role cannot
+  use are disabled with the reason ("Needs the planner role - you are
+  signed in as a viewer…"), driven by a client-side mirror of the
+  server's role matrix (`scenarioLib.ROLE_RANK` ↔ `src/auth.py`). The
+  mirror only ever *disables*; every request is still checked by the
+  server (Worker and Durable Object), and server refusals render
+  verbatim. A viewer can evaluate what-ifs; planner saves and proposes;
+  approver decides.

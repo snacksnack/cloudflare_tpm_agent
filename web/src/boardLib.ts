@@ -42,7 +42,12 @@ export const MILESTONE_STATE_LABELS: Record<MilestoneState, string> = {
  * - No target date, or a full forecast the engine gave no slip for, is
  *   `unknown`: there is nothing to be on track against.
  */
-export function milestoneState(milestone: MilestoneForecast): MilestoneState {
+export function milestoneState(
+  milestone: Pick<
+    MilestoneForecast,
+    "completeness" | "target_date" | "known_work_finish" | "slip_days"
+  >,
+): MilestoneState {
   if (milestone.completeness === "incomplete") {
     if (
       milestone.target_date !== null &&
@@ -253,6 +258,13 @@ export function timelineScale(board: BoardData): TimelineScale | null {
       if (d) dates.push(d);
     }
   }
+  return scaleFromDates(dates);
+}
+
+/** The scale-building core of `timelineScale`, shared with the scenario
+ * review's before/after timelines (scenarioLib). Needs at least two dates
+ * to span a window. */
+export function scaleFromDates(dates: readonly string[]): TimelineScale | null {
   if (dates.length <= 1) return null;
   const sorted = [...dates].sort();
   const pad = (iso: string, days: number) =>

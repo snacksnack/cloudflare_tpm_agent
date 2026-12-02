@@ -8,10 +8,24 @@ import {
   rejectProposal,
 } from "./api";
 import DiffImpact from "./DiffImpact";
-import { describeChangeSet, isStalePending, minutesAsDays } from "./lib";
-import type { HistoryEvent, Mutation, Proposal } from "./types";
+import {
+  criticalPathMovement,
+  describeChangeSet,
+  isStalePending,
+  minutesAsDays,
+} from "./lib";
+import { describeEvent } from "./boardLib";
+import { roleAllows, roleGateReason } from "./scenarioLib";
+import type {
+  FieldDiff,
+  HistoryEvent,
+  Mutation,
+  Proposal,
+  User,
+} from "./types";
 
 interface ProposalsProps {
+  user: User;
   active: boolean;
   currentRevision: number | null;
   selectedId: string | null;
@@ -24,10 +38,13 @@ const STATUSES = ["all", "open", "applying", "applied", "rejected", "stale"];
 const APPLY_POLL_MS = 700;
 const APPLY_POLL_LIMIT = 20;
 
-/** Proposal review (RC1-710): computed impact, resolved mutations, audit
- * history, approve/reject. Buttons are never gated client-side - the server
- * enforces the approver role and its refusals are rendered verbatim. */
+/** Proposal review (RC1-719): impact if approved, exact changes on apply,
+ * a decision box, and the audit trail. Decision buttons are disabled with
+ * the reason when the session lacks the approver role (mirrored matrix in
+ * scenarioLib); the server enforces the role again on every request and
+ * its refusals render verbatim. */
 export default function Proposals({
+  user,
   active,
   currentRevision,
   selectedId,
@@ -43,8 +60,10 @@ export default function Proposals({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [rejectNote, setRejectNote] = useState("");
+  const [decisionNote, setDecisionNote] = useState("");
   const pollToken = useRef(0);
+
+  const isApprover = roleAllows(user.role, "approver");
 
   const fail = useCallback(
     (err: unknown) => {
@@ -80,7 +99,7 @@ export default function Proposals({
     setEvents(null);
     setError(null);
     setNotice(null);
-    setRejectNote("");
+    setDecisionNote("");
     if (selectedId) refreshDetail(selectedId);
   }, [selectedId, refreshDetail]);
 
@@ -131,7 +150,7 @@ export default function Proposals({
     setBusy(true);
     setError(null);
     setNotice(null);
-    rejectProposal(proposal.id, rejectNote.trim())
+    rejectProposal(proposal.id, decisionNote.trim())
       .then((fresh) => {
         setDetail(fresh);
         setNotice("Proposal rejected.");
@@ -177,11 +196,15 @@ export default function Proposals({
             </span>
             <span className="proposal-meta">
               <StatusBadge status={proposal.status} />
-              {isStalePending(proposal, currentRevision) && (
-                <span className="chip chip-overdue">base revision outdated</span>
-              )}
-              by {proposal.created_by} · base rev {proposal.base_revision}
+              by {proposal.created_by}
             </span>
+            {isStalePending(proposal, currentRevision) ? (
+              <span className="proposal-stale-chip">
+                ⚠ built on rev {proposal.base_revision}
+              </span>
+            ) : (
+              <span className="proposal-meta">base rev {proposal.base_revision}</span>
+            )}
           </button>
         ))}
       </section>
@@ -189,21 +212,31 @@ export default function Proposals({
       <section className="proposal-detail" aria-label="Proposal review">
         {!selectedId && (
           <p className="diff-none">
-            Select a proposal to review its computed impact, approve it, or
-            reject it.
+            Select a proposal to review its impact, exact changes, and audit
+            trail.
           </p>
         )}
         {selectedId && !detail && <p>Loading {selectedId}…</p>}
         {detail && (
           <>
+            <p className="proposal-revline">
+              {detail.id} · {detail.status} · base rev {detail.base_revision}
+              {currentRevision !== null &&
+                (detail.base_revision === currentRevision ? (
+                  <span> = current ✓</span>
+                ) : (
+                  <span className="proposal-revline-moved">
+                    {" "}
+                    · current is rev {currentRevision}
+                  </span>
+                ))}
+            </p>
             <header className="proposal-detail-head">
-              <h3>
-                {detail.id} · {detail.title}
-              </h3>
+              <h3>{detail.title}</h3>
               <StatusBadge status={detail.status} />
             </header>
             <p className="proposal-meta">
-              created by {detail.created_by} at {detail.created_at}
+              proposed by {detail.created_by} · {detail.created_at}
               {detail.scenario_id && ` · from scenario ${detail.scenario_id}`}
               {detail.decided_by &&
                 ` · decided by ${detail.decided_by} at ${detail.decided_at}`}
@@ -211,6 +244,11 @@ export default function Proposals({
             {detail.decision_note && (
               <p className="pane-notice">Decision note: {detail.decision_note}</p>
             )}
+            <ul className="change-lines">
+              {describeChangeSet(detail.changes).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
 
             {isStalePending(detail, currentRevision) && (
               <p className="warning" role="alert">
@@ -221,14 +259,12 @@ export default function Proposals({
               </p>
             )}
 
-            <h4>Requested changes</h4>
-            <ul className="change-lines">
-              {describeChangeSet(detail.changes).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
+            <h4 className="section-label">Impact if approved</h4>
+            <ImpactSummary detail={detail} />
 
-            <h4>Exact mutations on apply</h4>
+            <h4 className="section-label">
+              Exact changes on apply · {detail.mutations.length}
+            </h4>
             <table className="diff-table">
               <thead>
                 <tr>
@@ -245,48 +281,50 @@ export default function Proposals({
               </tbody>
             </table>
 
-            <h4>
-              Computed impact{" "}
-              <span className="chip chip-quiet">
-                evaluated as of {detail.impact.as_of_date} at revision{" "}
-                {detail.impact.state_revision}
-              </span>
-            </h4>
-            <DiffImpact
-              diff={detail.impact.diff}
-              criticalPath={detail.impact.critical_path}
-            />
-
             {(detail.status === "open" || detail.status === "applying") && (
-              <div className="review-actions">
-                <button
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => handleApply(detail)}
-                >
-                  {applying
-                    ? "Applying…"
-                    : detail.status === "applying"
-                      ? "Resume apply"
-                      : "Approve & apply"}
-                </button>
-                <input
-                  aria-label="Rejection note"
-                  placeholder="rejection note (optional)"
-                  value={rejectNote}
-                  onChange={(event) => setRejectNote(event.target.value)}
-                />
-                <button
-                  className="btn btn-quiet"
-                  disabled={busy}
-                  onClick={() => handleReject(detail)}
-                >
-                  Reject
-                </button>
-                <span className="propose-note">
-                  Requires the approver role - enforced by the server in the
-                  Worker and again in the Durable Object.
-                </span>
+              <div className="decision-box">
+                <h4 className="section-label">Your decision</h4>
+                <label className="decision-note-label">
+                  Rejection note (goes into the audit trail)
+                  <input
+                    aria-label="Rejection note"
+                    placeholder="optional"
+                    value={decisionNote}
+                    onChange={(event) => setDecisionNote(event.target.value)}
+                  />
+                </label>
+                <div className="review-actions">
+                  <button
+                    className="btn"
+                    disabled={busy || !isApprover}
+                    onClick={() => handleApply(detail)}
+                  >
+                    {applying
+                      ? "Applying…"
+                      : detail.status === "applying"
+                        ? "Resume apply"
+                        : "Approve & apply"}
+                  </button>
+                  <button
+                    className="btn btn-quiet"
+                    disabled={busy || !isApprover}
+                    onClick={() => handleReject(detail)}
+                  >
+                    Reject
+                  </button>
+                </div>
+                {!isApprover && (
+                  <p className="role-gate">
+                    {roleGateReason("approver", user.role)}
+                  </p>
+                )}
+                <p className="propose-note">
+                  Applying checks revision {detail.base_revision} still holds,
+                  snapshots state, and writes {detail.mutations.length}{" "}
+                  change{detail.mutations.length === 1 ? "" : "s"} with their
+                  audit events in one transaction. The server enforces the
+                  approver role in the Worker and again in the Durable Object.
+                </p>
               </div>
             )}
             {detail.status === "applied" && detail.apply_result && (
@@ -305,7 +343,7 @@ export default function Proposals({
             )}
             {notice && <p className="pane-notice">{notice}</p>}
 
-            <h4>Audit history</h4>
+            <h4 className="section-label">Audit trail</h4>
             {events === null && <p>Loading history…</p>}
             {events !== null && events.length === 0 && (
               <p className="diff-none">No events yet.</p>
@@ -315,13 +353,8 @@ export default function Proposals({
                 {events.map((event) => (
                   <li key={event.id}>
                     <span className="history-time">{event.occurred_at}</span>{" "}
-                    {event.event_type.replace(/_/g, " ")}
-                    {event.new_value && (
-                      <span className="history-detail"> · {event.new_value}</span>
-                    )}
-                    <span className="history-actor">
-                      {" "}
-                      by {event.actor_name ?? event.actor_id}
+                    <span className="history-sentence">
+                      {describeEvent(event)}
                     </span>
                   </li>
                 ))}
@@ -330,6 +363,114 @@ export default function Proposals({
           </>
         )}
       </section>
+    </div>
+  );
+}
+
+/** The milestone-level impact the proposal stored, as cards, with the
+ * critical-path movement sentence and the full stored diff one disclosure
+ * away. Everything comes from `impact` as evaluated at the proposal's base
+ * revision - nothing is recomputed here. */
+function ImpactSummary({ detail }: { detail: Proposal }) {
+  const milestoneIds = Object.keys(detail.impact.diff.milestones).sort();
+  const movement = detail.impact.critical_path
+    ? criticalPathMovement(
+        detail.impact.critical_path.baseline,
+        detail.impact.critical_path.scenario,
+      )
+    : null;
+  return (
+    <div className="impact-summary">
+      {milestoneIds.length === 0 ? (
+        <p className="diff-none">No milestone moves.</p>
+      ) : (
+        <div className="impact-cards">
+          {milestoneIds.map((mid) => (
+            <MilestoneImpactCard
+              key={mid}
+              id={mid}
+              fields={detail.impact.diff.milestones[mid]}
+            />
+          ))}
+        </div>
+      )}
+      {movement &&
+        (movement.entered.length > 0 || movement.left.length > 0 ? (
+          <p className="board-note">
+            The dependency-only critical path changes:{" "}
+            {movement.entered.length > 0 &&
+              `${movement.entered.join(", ")} enter${movement.entered.length === 1 ? "s" : ""}`}
+            {movement.entered.length > 0 && movement.left.length > 0 && "; "}
+            {movement.left.length > 0 &&
+              `${movement.left.join(", ")} leave${movement.left.length === 1 ? "s" : ""}`}
+            .
+          </p>
+        ) : (
+          <p className="board-note">
+            The dependency-only critical path keeps the same stories.
+          </p>
+        ))}
+      <details className="exact-changes">
+        <summary>Full impact (stories, fields, engine notes)</summary>
+        <DiffImpact
+          diff={detail.impact.diff}
+          criticalPath={detail.impact.critical_path}
+        />
+      </details>
+    </div>
+  );
+}
+
+/** One milestone's stored field diffs as a before → after card. A
+ * known-work change renders with "≥" and the lower-bound caveat; a slip
+ * past target is the risk color. */
+function MilestoneImpactCard({
+  id,
+  fields,
+}: {
+  id: string;
+  fields: Record<string, FieldDiff>;
+}) {
+  const asText = (value: unknown): string =>
+    value === null || value === undefined ? "-" : String(value);
+  const projected = fields.projected_finish;
+  const knownWork = fields.known_work_finish;
+  const slip = fields.slip_days;
+  const slipAfter = typeof slip?.scenario === "number" ? slip.scenario : null;
+  const rest = Object.entries(fields).filter(
+    ([field]) =>
+      !["projected_finish", "known_work_finish", "slip_days"].includes(field),
+  );
+  return (
+    <div className="impact-card">
+      <span className="impact-card-id">{id}</span>
+      {projected && (
+        <span className="impact-card-move">
+          {asText(projected.baseline)} →{" "}
+          <strong>{asText(projected.scenario)}</strong>
+        </span>
+      )}
+      {knownWork && (
+        <span className="impact-card-move">
+          ≥ {asText(knownWork.baseline)} →{" "}
+          <strong>≥ {asText(knownWork.scenario)}</strong>
+          <span className="lower-bound"> lower bound only</span>
+        </span>
+      )}
+      {slip && (
+        <span
+          className={`impact-card-slip${slipAfter !== null && slipAfter > 0 ? " cell-bad" : ""}`}
+        >
+          slip vs target: {asText(slip.baseline)} →{" "}
+          <strong>{asText(slip.scenario)}</strong> days
+        </span>
+      )}
+      {rest.map(([field, change]) => (
+        <span className="impact-card-field" key={field}>
+          {field.replace(/_/g, " ")}: {asText(change.baseline)} →{" "}
+          {asText(change.scenario)}
+        </span>
+      ))}
     </div>
   );
 }
