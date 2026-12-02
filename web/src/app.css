@@ -328,8 +328,10 @@ a {
   border: 1px solid var(--line);
 }
 
+/* A refusal is not a risk to a date: neutral strong-ink border; the
+   explicit "refused" tag carries the meaning. */
 .bubble-refusal {
-  border-color: var(--risk);
+  border-color: var(--ink);
 }
 
 .bubble-clarification {
@@ -403,28 +405,14 @@ a {
   color: var(--ink-soft);
 }
 
-/* RC1-721: one provenance/narrator tag per answer. `computed` is quiet ink,
-   the model tag is blue ("look here": the one answer a model narrated),
-   refusals keep the risk color. */
+/* RC1-721: one provenance/narrator tag per answer. All provenance tags are
+   neutral ink: the word carries the meaning ("computed", "AI-narrated · …",
+   "refused"). Orange stays reserved for risk to a date and blue for
+   look-here/act-here, so neither is a provenance signal. */
 .chip-provenance {
   font-weight: 700;
-}
-
-.chip-computed,
-.chip-clarification {
   color: var(--ink);
   border-color: var(--ink-soft);
-}
-
-.chip-model {
-  color: var(--blue);
-  border-color: var(--blue);
-}
-
-.chip-refused,
-.chip-ungrounded {
-  color: var(--risk);
-  border-color: var(--risk);
 }
 
 .meta-quiet {

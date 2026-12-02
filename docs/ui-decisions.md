@@ -22,7 +22,7 @@ accent roles.
 | `--ink-soft` | `#5B657A` | secondary text |
 | `--line` / `--line-strong` | `#E2E1D6` / ink | hairlines / section rules |
 | `--blue` | `#0F62FE` | **"look here / act here"**: links, citations, primary actions, the dependency-only critical-path marker. Never a status. |
-| `--risk` | `#B54708` | **the only "bad" color**, reserved for risk to a date: late milestone states, past-due deltas and ticks, overcommitment, stale proposals, refusals/errors. |
+| `--risk` | `#B54708` | **the only "bad" color**, reserved for risk to a date: late milestone states, past-due deltas and ticks, overcommitment, stale proposals, errors. A refusal is not a risk to a date: it gets a neutral treatment with an explicit "refused" label (RC1-721 review). |
 
 The mockup's board page shows "ON TRACK" in blue; its color-system page says
 blue is never a status. The system page wins: *On track* renders in ink,
@@ -173,11 +173,14 @@ backend contract and the narration validator (`src/chat.py`) are
 untouched; everything below is presentation in `web/src/evidenceLib.ts`
 (pure, vitest-pinned) and `web/src/EvidenceView.tsx`.
 
-- **One tag per answer.** `computed` (deterministic rendering), or
-  `AI-narrated · <model id>` in blue - the one place the mockup's rule
-  "blue means look here" marks model prose. Refusals (`refused`, risk
-  color), clarifications, and ungrounded answers keep their own single
-  state tag. The narrator explanation (why no model ran, fallback
+- **One tag per answer, always neutral.** `computed` (deterministic
+  rendering) or `AI-narrated · <model id>`; refusals (`refused`),
+  clarifications, and ungrounded answers keep their own single state
+  tag. Every provenance tag is neutral ink: the word carries the
+  meaning. Orange stays reserved for risk to a date and blue for
+  look-here/act-here, so neither marks provenance - a refusal's bubble
+  border is strong ink, not orange (owner's RC1-721 review call).
+  The narrator explanation (why no model ran, fallback
   reason) is said once, under the answer's **Details** disclosure, next
   to intent, model/gateway ids, token usage, and a line naming fixture
   seed / data digest / schema version as absent from the chat payload
