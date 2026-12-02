@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchEntity, sendChat } from "./api";
 import EvidencePanel, { type InspectorState } from "./EvidencePanel";
+import { formatLongDate, provenanceTag } from "./evidenceLib";
 import { lastUserMessage, optionMessage, segmentAnswer, wireConversation } from "./lib";
 import type {
   AssistantTurn,
@@ -204,6 +205,7 @@ function AssistantMessage({
   const clarification = response.clarification;
   const refusal = response.refusal;
   const narratorNote = model.fallback_reason ?? model.note;
+  const tag = provenanceTag(response);
 
   return (
     <div
@@ -252,42 +254,78 @@ function AssistantMessage({
           </div>
         )}
       </div>
+      {/* One provenance/narrator tag per answer (RC1-721); the as-of line
+          stays visible so every answer reads as grounded and reproducible,
+          and everything else sits under the Details disclosure. */}
       <div className="turn-meta">
-        <span className="chip chip-intent">{response.intent}</span>
-        {refusal ? (
-          <span className="chip chip-refusal">refused</span>
-        ) : clarification ? (
-          <span className="chip chip-clarification">needs clarification</span>
-        ) : response.grounded ? (
-          <span className="chip chip-grounded">
-            grounded · {response.citations.length} citation
-            {response.citations.length === 1 ? "" : "s"}
-          </span>
-        ) : (
-          <span className="chip chip-ungrounded">not grounded</span>
-        )}
-        {model.narrator === "deterministic" ? (
-          <span
-            className="chip chip-deterministic"
-            title={narratorNote ?? "Rendered from the evidence without a model."}
-          >
-            deterministic rendering - no model
-          </span>
-        ) : (
-          <span
-            className="chip chip-model"
-            title="Model narration is checked against the evidence (consistency filter) and replaced by the deterministic rendering when it fails."
-          >
-            Workers AI · {model.model}
-          </span>
-        )}
-        <span className="chip chip-quiet">
-          as of {response.as_of_date} · rev {response.state_revision}
+        <span className={`chip chip-provenance chip-${tag.kind}`}>
+          {tag.label}
         </span>
+        <span className="meta-quiet" title={response.as_of_date}>
+          as of {formatLongDate(response.as_of_date)} · revision{" "}
+          {response.state_revision}
+          {response.citations.length > 0 && (
+            <>
+              {" "}
+              · {response.citations.length} source
+              {response.citations.length === 1 ? "" : "s"}
+            </>
+          )}
+        </span>
+        <details
+          className="turn-details"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <summary>Details</summary>
+          <dl className="fact-object">
+            <div className="fact-row">
+              <dt>intent</dt>
+              <dd>{response.intent}</dd>
+            </div>
+            <div className="fact-row">
+              <dt>narrator</dt>
+              <dd>
+                {model.narrator === "deterministic"
+                  ? "deterministic - rendered from the evidence without a model"
+                  : "Workers AI, checked against the evidence (consistency filter)"}
+              </dd>
+            </div>
+            {narratorNote && (
+              <div className="fact-row">
+                <dt>why no model</dt>
+                <dd>{narratorNote}</dd>
+              </div>
+            )}
+            <div className="fact-row">
+              <dt>model / gateway</dt>
+              <dd>
+                {model.model ?? "none"} · {model.gateway ?? "none"}
+              </dd>
+            </div>
+            {model.usage && (
+              <div className="fact-row">
+                <dt>tokens</dt>
+                <dd>
+                  {Object.entries(model.usage)
+                    .map(([k, v]) => `${k} ${v}`)
+                    .join(" · ")}
+                </dd>
+              </div>
+            )}
+            <div className="fact-row">
+              <dt>grounded</dt>
+              <dd>{response.grounded ? "yes" : "no"}</dd>
+            </div>
+            <div className="fact-row">
+              <dt>fixture / schema</dt>
+              <dd>
+                fixture seed, data digest, and schema version are not in the
+                chat payload (named as a payload gap, not computed here)
+              </dd>
+            </div>
+          </dl>
+        </details>
       </div>
-      {model.narrator === "deterministic" && narratorNote && (
-        <div className="narrator-note">{narratorNote}</div>
-      )}
     </div>
   );
 }
