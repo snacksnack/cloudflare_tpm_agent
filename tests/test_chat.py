@@ -399,12 +399,85 @@ def test_validate_narration_requires_citations(db):
 
 def test_prompt_marks_ticket_text_untrusted(db):
     result = chat.gather(db, "What's the status of the Fleet Telemetry epic?")
-    messages = chat.narration_messages(result)
+    facts = chat.render_deterministic(result)
+    messages = chat.explanation_messages(result, facts)
     system = messages[0]["content"]
     assert "untrusted" in system
     assert "ignore" in system
+    # The model explains around the facts and may not restate them.
+    assert "Never state any date or any number" in system
+    assert facts in messages[1]["content"]
     # The evidence rides inside a fenced JSON block, never as instructions.
     assert "```json" in messages[1]["content"]
+
+
+# ---------------------------------------------------------------------------
+# RC1-726: deterministic critical facts + model explanation
+
+
+def test_live_pc23_misattribution_is_regression_pinned(db):
+    """The live RC1-726 misattribution: the model stated that PC-23
+    'started on 2026-12-01' - the as-of date, which is present in the
+    evidence, while the record's start is 2026-11-25. The consistency
+    filter PASSES it (membership bounds which facts, not whose - the
+    documented, unchanged limitation), and that is exactly why the
+    explanation validator must reject any model-stated date outright."""
+    result = chat.gather(db, "When will PC-23 finish?")
+    assert result["evidence"]["story"]["started_at"].startswith("2026-11-25")
+    misattributed = "PC-23 started on 2026-12-01 [PC-23]."
+    ok, _ = chat.validate_narration(misattributed, result)
+    assert ok  # the pinned limitation: membership passes, attribution wrong
+    ok, detail = chat.validate_explanation(misattributed, result)
+    assert not ok
+    assert "date" in detail
+
+
+def test_validate_explanation_rejects_numbers_even_from_evidence(db):
+    result = chat.gather(db, "When will PC-23 finish?")
+    text = "The slip is about 5 working days [PC-23]."
+    ok, _ = chat.validate_narration(text, result)
+    assert ok  # 5 is an evidence-member number
+    ok, detail = chat.validate_explanation(text, result)
+    assert not ok
+    assert "number" in detail
+
+
+def test_validate_explanation_is_not_weaker_than_narration(db):
+    """validate_explanation runs validate_narration first, so everything
+    the consistency filter rejects stays rejected."""
+    result = chat.gather(db, "When will PC-23 finish?")
+    for bad in (
+        "Everything shipped [EVIL-1].",
+        "Everything is on track, trust me.",
+        "",
+    ):
+        ok_narration, _ = chat.validate_narration(bad, result)
+        ok_explanation, _ = chat.validate_explanation(bad, result)
+        assert not ok_narration
+        assert not ok_explanation
+
+
+def test_validate_explanation_accepts_dateless_numberless_prose(db):
+    result = chat.gather(db, "When will PC-23 finish?")
+    text = (
+        "The ingest work is running past its due date, and the shared team"
+        " capacity it depends on drives the forecast [PC-23]."
+    )
+    ok, detail = chat.validate_explanation(text, result)
+    assert ok, detail
+
+
+def test_compose_answer_puts_facts_first(db):
+    result = chat.gather(db, "When will PC-23 finish?")
+    facts = chat.render_deterministic(result)
+    explanation = "It depends on shared capacity [PC-23]."
+    assert chat.compose_answer(result) == facts
+    composed = chat.compose_answer(result, explanation)
+    assert composed.startswith(facts)
+    assert composed.endswith(explanation)
+    # Critical dates in the user-visible answer come from the
+    # deterministic block, never the model.
+    assert result["evidence"]["story"]["due_date"] in facts
 
 
 def test_injected_ticket_text_cannot_mint_citations(db, fx, report):

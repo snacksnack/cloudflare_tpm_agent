@@ -430,7 +430,10 @@ function AssistantMessage({
               <dd>
                 {model.narrator === "deterministic"
                   ? "deterministic - rendered from the evidence without a model"
-                  : "Workers AI, checked against the evidence (consistency filter)"}
+                  : "facts rendered deterministically; Workers AI adds the" +
+                    " explanation below them, checked against the evidence" +
+                    " (consistency filter; model text may carry no dates or" +
+                    " numbers)"}
               </dd>
             </div>
             {narratorNote && (

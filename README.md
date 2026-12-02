@@ -129,12 +129,16 @@ live vs controlled are recorded in
 explicit authorization. Under the offline config (no Cloudflare account)
 every answer remains the labeled deterministic rendering.
 
-**Deterministic fallback.** Chat answers are grounded either way: the
-backend computes the evidence first, and the model may only narrate it. When
-model output fails validation — or no AI binding exists, as under the
-offline config — the copilot renders the same evidence deterministically and
-says so in `model.narrator`, with the fallback reason. Mocked or
-deterministic output is never presented as model output.
+**Deterministic facts, model explanation.** Every critical fact in a chat
+answer — dates, estimates, statuses, counts — is rendered
+deterministically from the computed evidence; the model only adds a short
+surrounding explanation underneath, and that explanation may not contain
+any date or number at all (it is validated and dropped otherwise, leaving
+the facts alone, with the reason in `model.fallback_reason`). Under the
+offline config there is no model and the deterministic rendering answers
+by itself. Mocked or deterministic output is never presented as model
+output; the answer tag reads `computed · AI-explained · <model>` when the
+model contributed.
 
 ## Demo authentication
 
@@ -173,13 +177,18 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
 
 ## Known limitations
 
-- **Model narration is validated for consistency, not attribution.** The
-  filter bounds which dates and numbers a narration may state (membership
+- **Model explanation is validated for consistency, not attribution.** The
+  consistency filter bounds which facts model text may state (membership
   in the evidence), not which field a value is attributed to — one live
-  answer attributed the as-of date to a story's start. Citation validity
-  does not prove factual attribution; the evidence panel stays the
-  authoritative view. (Observed and recorded in ADR-001; the validator and
-  its documented limits are deliberately unchanged.)
+  answer attributed the as-of date to a story's start (recorded in
+  ADR-001, regression-pinned). In response, critical dates, estimates,
+  and statuses are now always rendered deterministically and model text
+  may carry no dates or numbers at all, so that class of error cannot
+  reach the user through the model. Word-level prose claims in the
+  explanation remain narration over evidence; the deterministic facts
+  block and the evidence panel are the authoritative view. The validator
+  itself is unchanged — the explanation check runs it first and adds
+  stricter rules on top.
 - **Demo login is active** because Okta OIDC (RC1-716) is not yet
   configured; the auto-disable rule is implemented for when it is.
 - **Local dev only.** Deployment, Cloudflare Access at the edge (RC1-717),

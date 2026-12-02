@@ -171,6 +171,24 @@ a value is attributed to, exactly as documented in `src/chat.py` - citation
 validity does not prove factual attribution. The validator and its
 documented limitations are deliberately unchanged by RC1-726.
 
+**Follow-up (owner's RC1-726 review decision, same PR):** a theoretical
+limitation became an observed wrong answer about a core fact, so the
+narration architecture changed before submission. Critical facts (dates,
+estimates, statuses, counts) are now ALWAYS the deterministic rendering,
+and the model contributes only surrounding explanation appended under
+them (`chat.explanation_messages` / `chat.compose_answer`). The
+explanation passes `validate_narration` UNCHANGED (nothing weakened) and
+then `chat.validate_explanation` rejects any model-stated date or
+standalone number outright - evidence-member or not - so the
+misattribution class cannot reach the user through model text for dates
+and numbers at all. The live PC-23 example is regression-pinned in
+`tests/test_chat.py` ("PC-23 started on 2026-12-01 [PC-23]." passes the
+membership filter, is rejected as explanation). Residual, documented
+honestly: word-level claims in the explanation (statuses or ownership in
+prose) remain narration over evidence; the deterministic block above the
+explanation and the UI's evidence panel are the authoritative statement
+of those facts.
+
 Mocked or deterministic narration continues to be labeled as such; it is
 never presented as model output.
 
