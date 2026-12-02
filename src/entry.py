@@ -4,27 +4,35 @@ RC1-705: SQLite-backed program state in a Durable Object, deterministic
 fixture seeding, and the read APIs (entity lookup, fuzzy search, dependency
 traversal, history).
 
-All SQL and query logic lives in program_store.py (shared with pytest via a
-sqlite3 adapter); fixture generation lives in program_fixtures.py and is
-storage-agnostic (fixture_sinks.py). This module only wires them to the
-Workers runtime.
+RC1-707: signed-session auth with seeded demo users (src/auth.py), scenario
+CRUD and what-if evaluation, proposals bound to an exact change set and
+state revision, and the apply pipeline coordinated by ApplyChangesWorkflow
+(src/change_control.py). Roles are enforced twice: the Worker gates every
+route, and mutating Durable Object RPCs re-verify the session token and
+re-check the role before acting (PRD "Server-side permissions").
+
+All SQL and domain logic lives in the pure modules (program_store,
+schedule_adapter, scheduler, change_control, auth), shared with pytest via a
+sqlite3 adapter; this module only wires them to the Workers runtime.
 
 Spike endpoints kept from RC1-704:
-  /api/spike/workflow - Python Workflow create/status (RC1-706 builds on it)
+  /api/spike/workflow - Python Workflow create/status
   /api/spike/ai       - Workers AI via AI Gateway; still awaiting the agreed
                         authorized live check (ADR-001). Returns a structured
                         "blocked" error when the AI binding is absent.
-The old /api/spike/do endpoint was superseded by the real state API here.
 """
 
 import hmac
 import time
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
 from workers import DurableObject, Response, WorkerEntrypoint, WorkflowEntrypoint
 from js import Object
 from pyodide.ffi import to_js as _to_js
 
+import auth
+import change_control
 import program_fixtures
 import program_store
 import remaining_fixtures
@@ -32,6 +40,8 @@ from fixture_sinks import StoreSink
 
 LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 AI_GATEWAY_ID = "program-copilot"
+
+SESSION_COOKIE = "session"
 
 
 def to_js(obj):
@@ -42,6 +52,20 @@ def to_js(obj):
 def to_py(obj):
     """Defensively convert a possibly-JsProxy value to plain Python."""
     return obj.to_py() if hasattr(obj, "to_py") else obj
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _guarded(fn):
+    """Run a change_control operation, folding typed errors into a plain
+    dict that crosses the RPC boundary (raised exceptions would reach the
+    Worker as opaque strings)."""
+    try:
+        return {"ok": True, "data": fn()}
+    except change_control.ApiError as exc:
+        return {"ok": False, "status": exc.status, **exc.payload()}
 
 
 class DOSqlAdapter:
@@ -72,14 +96,26 @@ class DOSqlAdapter:
 class ProgramStateDO(DurableObject):
     """SQLite-backed Durable Object holding all program state.
 
-    RPC methods are thin wrappers over program_store; payloads are plain
-    dicts/lists so they cross the RPC boundary unchanged.
+    RPC methods are thin wrappers over the pure modules; payloads are plain
+    dicts/lists so they cross the RPC boundary unchanged. Mutating methods
+    take the raw session token and re-verify it here (second enforcement
+    layer); each runs synchronously with no awaits, so a call's writes are
+    never interleaved with another request's.
     """
 
     def __init__(self, ctx, env):
         super().__init__(ctx, env)
         self.db = DOSqlAdapter(ctx.storage.sql)
         program_store.ensure_schema(self.db)
+
+    def _actor(self, token):
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        actor, error = auth.verify_session(secret, to_py(token), time.time())
+        if actor is None:
+            raise change_control.Unauthorized(error)
+        return actor
+
+    # -- seeding + reads (RC1-705) ----------------------------------------
 
     async def seed(self, fixture, remaining_report=None):
         return StoreSink(self.db).write(
@@ -106,20 +142,165 @@ class ProgramStateDO(DurableObject):
     async def history(self, filters):
         return program_store.history(self.db, **to_py(filters))
 
+    # -- scenarios + what-ifs (RC1-707) -----------------------------------
+
+    async def scenario_list(self):
+        return _guarded(lambda: change_control.list_scenarios(self.db))
+
+    async def scenario_get(self, scenario_id):
+        return _guarded(lambda: change_control.get_scenario(self.db, scenario_id))
+
+    async def scenario_create(self, token, name, changes):
+        return _guarded(
+            lambda: change_control.create_scenario(
+                self.db, self._actor(token), to_py(name), to_py(changes), _now_iso()
+            )
+        )
+
+    async def scenario_update(self, token, scenario_id, name, changes):
+        return _guarded(
+            lambda: change_control.update_scenario(
+                self.db,
+                self._actor(token),
+                scenario_id,
+                _now_iso(),
+                name=to_py(name),
+                changes=to_py(changes),
+            )
+        )
+
+    async def scenario_delete(self, token, scenario_id):
+        return _guarded(
+            lambda: change_control.delete_scenario(
+                self.db, self._actor(token), scenario_id
+            )
+        )
+
+    async def whatif(self, changes, as_of):
+        return _guarded(
+            lambda: change_control.evaluate_changes(
+                self.db, to_py(changes), as_of=to_py(as_of)
+            )
+        )
+
+    async def scenario_evaluate(self, scenario_id, as_of):
+        return _guarded(
+            lambda: change_control.evaluate_scenario(
+                self.db, scenario_id, as_of=to_py(as_of)
+            )
+        )
+
+    # -- proposals + apply pipeline (RC1-707) ------------------------------
+
+    async def proposal_list(self, status):
+        return _guarded(
+            lambda: change_control.list_proposals(self.db, status=to_py(status))
+        )
+
+    async def proposal_get(self, proposal_id):
+        return _guarded(lambda: change_control.get_proposal(self.db, proposal_id))
+
+    async def proposal_create(self, token, title, scenario_id, changes, as_of):
+        return _guarded(
+            lambda: change_control.create_proposal(
+                self.db,
+                self._actor(token),
+                to_py(title),
+                _now_iso(),
+                scenario_id=to_py(scenario_id),
+                changes=to_py(changes),
+                as_of=to_py(as_of),
+            )
+        )
+
+    async def proposal_reject(self, token, proposal_id, note):
+        return _guarded(
+            lambda: change_control.reject_proposal(
+                self.db, self._actor(token), proposal_id, _now_iso(), note=to_py(note)
+            )
+        )
+
+    async def proposal_begin_apply(self, token, proposal_id):
+        return _guarded(
+            lambda: change_control.begin_apply(
+                self.db, self._actor(token), proposal_id, _now_iso()
+            )
+        )
+
+    # Workflow steps. No session token: begin_apply already enforced the
+    # approver role and minted the apply_id, which acts as the capability
+    # these steps present.
+
+    async def apply_validate(self, proposal_id, apply_id):
+        return _guarded(
+            lambda: change_control.apply_validate(
+                self.db, proposal_id, apply_id, _now_iso()
+            )
+        )
+
+    async def apply_snapshot(self, proposal_id, apply_id):
+        return _guarded(
+            lambda: change_control.apply_snapshot(
+                self.db, proposal_id, apply_id, _now_iso()
+            )
+        )
+
+    async def apply_finish(self, proposal_id, apply_id):
+        return _guarded(
+            lambda: change_control.apply_finish(
+                self.db, proposal_id, apply_id, _now_iso()
+            )
+        )
+
 
 class ApplyChangesWorkflow(WorkflowEntrypoint):
-    """Durable apply pipeline (RC1-707 will make this real)."""
+    """Durable apply pipeline (RC1-707): validate -> snapshot -> apply, each
+    step an RPC into the Durable Object. The final step re-validates every
+    precondition and applies atomically inside one synchronous DO call;
+    apply_finish is idempotent per apply_id, so step retries and duplicate
+    workflow instances cannot double-apply."""
 
     async def run(self, event, step):
-        @step.do("validate")
+        payload = to_py(getattr(event, "payload", None))
+        if payload is None and hasattr(event, "get"):
+            payload = to_py(event.get("payload"))
+        payload = payload or {}
+        proposal_id = payload.get("proposal_id")
+        apply_id = payload.get("apply_id")
+
+        do_id = self.env.PROGRAM_STATE.idFromName("singleton")
+        stub = self.env.PROGRAM_STATE.get(do_id)
+
+        def unwrap(result):
+            result = to_py(result)
+            if not result.get("ok"):
+                raise RuntimeError(f"apply step refused: {result}")
+            return result["data"]
+
+        retry = {"retries": {"limit": 2, "delay": "5 seconds"}}
+
+        @step.do("validate", config=retry)
         async def validate():
-            return {"validated_at": time.time()}
+            return unwrap(await stub.apply_validate(proposal_id, apply_id))
 
         validated = await validate()
+        if validated.get("already_applied"):
+            return {
+                "proposal_id": proposal_id,
+                "apply_id": apply_id,
+                "already_applied": True,
+            }
 
-        @step.do("apply", config={"retries": {"limit": 2, "delay": "5 seconds"}})
+        @step.do("snapshot", config=retry)
+        async def snapshot():
+            unwrap(await stub.apply_snapshot(proposal_id, apply_id))
+            return {"snapshot_captured": True}
+
+        await snapshot()
+
+        @step.do("apply", config=retry)
         async def apply():
-            return {"applied": True, "validated_at": validated["validated_at"]}
+            return unwrap(await stub.apply_finish(proposal_id, apply_id))
 
         return await apply()
 
@@ -133,20 +314,44 @@ class Default(WorkerEntrypoint):
         try:
             if path == "/api/health":
                 return Response.json(await self._health())
+            if path == "/api/auth/login":
+                return await self._auth_login(request)
+            if path == "/api/auth/logout":
+                return self._auth_logout(request)
+            if path == "/api/auth/me":
+                return self._auth_me(request)
             if path == "/api/admin/seed":
                 return await self._admin_seed(request)
             if path == "/api/admin/reset":
                 return await self._admin_reset(request)
             if path == "/api/program":
-                return Response.json(await self._do_stub().stats())
+                return await self._gated_read(
+                    request, lambda: self._do_stub().stats()
+                )
             if path.startswith("/api/entity/"):
-                return await self._entity(path.removeprefix("/api/entity/"))
+                return await self._entity(request, path.removeprefix("/api/entity/"))
             if path == "/api/search":
-                return await self._search(params)
+                return await self._search(request, params)
             if path.startswith("/api/deps/"):
-                return await self._deps(path.removeprefix("/api/deps/"), params)
+                return await self._deps(
+                    request, path.removeprefix("/api/deps/"), params
+                )
             if path == "/api/history":
-                return await self._history(params)
+                return await self._history(request, params)
+            if path == "/api/whatif":
+                return await self._whatif(request)
+            if path == "/api/scenarios":
+                return await self._scenarios(request)
+            if path.startswith("/api/scenarios/"):
+                return await self._scenario(
+                    request, path.removeprefix("/api/scenarios/"), params
+                )
+            if path == "/api/proposals":
+                return await self._proposals(request, params)
+            if path.startswith("/api/proposals/"):
+                return await self._proposal(
+                    request, path.removeprefix("/api/proposals/")
+                )
             if path == "/api/spike/workflow":
                 return await self._spike_workflow(params)
             if path == "/api/spike/ai":
@@ -175,8 +380,117 @@ class Default(WorkerEntrypoint):
                 "admin_token_configured": bool(
                     getattr(self.env, "ADMIN_TOKEN", None)
                 ),
+                "session_secret_configured": bool(
+                    getattr(self.env, "SESSION_SECRET", None)
+                ),
             },
         }
+
+    @staticmethod
+    def _rpc_response(result):
+        """Map a _guarded Durable Object result onto an HTTP response."""
+        result = to_py(result)
+        if result.get("ok"):
+            return Response.json(result["data"])
+        status = result.get("status", 500)
+        body = {k: v for k, v in result.items() if k not in ("ok", "status")}
+        return Response.json(body, status=status)
+
+    # -- sessions ----------------------------------------------------------
+
+    def _session_token(self, request):
+        header = request.headers.get("Authorization") or ""
+        if header.startswith("Bearer "):
+            return header.removeprefix("Bearer ")
+        cookie = request.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE and value:
+                return value
+        return None
+
+    def _gate(self, request, operation):
+        """First enforcement layer: verify the session and the operation's
+        required role in the Worker. Returns (actor, token, None) on
+        success, else (None, None, Response). The Durable Object re-checks
+        both on every mutating RPC."""
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        token = self._session_token(request)
+        actor, error = auth.verify_session(secret, token, time.time())
+        if actor is None:
+            return None, None, Response.json(
+                {"error": error, "code": "unauthorized"}, status=401
+            )
+        required = change_control.REQUIRED_ROLES[operation]
+        if not auth.has_role(actor, required):
+            return None, None, Response.json(
+                {
+                    "error": f"{operation} requires the {required} role",
+                    "code": "forbidden",
+                    "required_role": required,
+                    "actor_role": actor["role"],
+                },
+                status=403,
+            )
+        return actor, token, None
+
+    async def _auth_login(self, request):
+        """Demo login (clearly flagged): seeded users, no password. RC1-716
+        replaces this with Okta OIDC and disables it whenever Okta
+        configuration is present."""
+        if request.method != "POST":
+            return Response.json({"error": "POST required"}, status=405)
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        if not secret:
+            return Response.json(
+                {"error": "login disabled: SESSION_SECRET is not configured"},
+                status=503,
+            )
+        body = to_py(await request.json()) if request.body is not None else {}
+        body = body or {}
+        user = auth.demo_user(body.get("user"))
+        if user is None:
+            return Response.json(
+                {
+                    "error": "unknown demo user",
+                    "code": "unauthorized",
+                    "demo_users": [u["id"] for u in auth.DEMO_USERS],
+                },
+                status=401,
+            )
+        token = auth.sign_session(secret, user["id"], user["role"], time.time())
+        return Response.json(
+            {"ok": True, "demo_mode": True, "user": user, "token": token},
+            headers={
+                "Set-Cookie": (
+                    f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax;"
+                    f" Max-Age={auth.SESSION_TTL_SECONDS}"
+                )
+            },
+        )
+
+    def _auth_logout(self, request):
+        if request.method != "POST":
+            return Response.json({"error": "POST required"}, status=405)
+        return Response.json(
+            {"ok": True},
+            headers={
+                "Set-Cookie": f"{SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0"
+            },
+        )
+
+    def _auth_me(self, request):
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        actor, error = auth.verify_session(
+            secret, self._session_token(request), time.time()
+        )
+        if actor is None:
+            return Response.json(
+                {"error": error, "code": "unauthorized"}, status=401
+            )
+        return Response.json({"ok": True, "user": actor, "demo_mode": True})
+
+    # -- admin (bearer token; interim until RC1-716) -----------------------
 
     def _admin_gate(self, request):
         """Interim protection for mutating admin routes until RC1-716 (Okta
@@ -227,13 +541,27 @@ class Default(WorkerEntrypoint):
             return Response.json({"error": "POST required"}, status=405)
         return Response.json(await self._do_stub().reset())
 
-    async def _entity(self, key):
+    # -- program reads (viewer session required) ---------------------------
+
+    async def _gated_read(self, request, call):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
+        return Response.json(await call())
+
+    async def _entity(self, request, key):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         payload = await self._do_stub().entity(key)
         if payload is None:
             return Response.json({"error": f"no entity {key!r}"}, status=404)
         return Response.json(payload)
 
-    async def _search(self, params):
+    async def _search(self, request, params):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         query = params.get("q", [""])[0]
         if not query.strip():
             return Response.json({"error": "missing query parameter q"}, status=400)
@@ -241,7 +569,10 @@ class Default(WorkerEntrypoint):
         results = await self._do_stub().search(query, limit)
         return Response.json({"query": query, "results": results})
 
-    async def _deps(self, key, params):
+    async def _deps(self, request, key, params):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         direction = params.get("direction", ["both"])[0]
         if direction not in ("blockers", "dependents", "both"):
             return Response.json(
@@ -254,7 +585,10 @@ class Default(WorkerEntrypoint):
             return Response.json({"error": f"no story {key!r}"}, status=404)
         return Response.json(payload)
 
-    async def _history(self, params):
+    async def _history(self, request, params):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         filters = {}
         for name in ("entity_key", "event_type", "actor", "since", "until"):
             if name in params:
@@ -263,6 +597,138 @@ class Default(WorkerEntrypoint):
             filters["limit"] = int(params["limit"][0])
         events = await self._do_stub().history(filters)
         return Response.json({"filters": filters, "events": events})
+
+    # -- scenarios + what-ifs (RC1-707) ------------------------------------
+
+    async def _json_body(self, request):
+        body = to_py(await request.json()) if request.body is not None else {}
+        return body or {}
+
+    async def _whatif(self, request):
+        if request.method != "POST":
+            return Response.json({"error": "POST required"}, status=405)
+        _, _, denied = self._gate(request, "whatif_evaluate")
+        if denied:
+            return denied
+        body = await self._json_body(request)
+        result = await self._do_stub().whatif(
+            body.get("changes"), body.get("as_of")
+        )
+        return self._rpc_response(result)
+
+    async def _scenarios(self, request):
+        if request.method == "POST":
+            _, token, denied = self._gate(request, "scenario_create")
+            if denied:
+                return denied
+            body = await self._json_body(request)
+            result = await self._do_stub().scenario_create(
+                token, body.get("name"), body.get("changes")
+            )
+            return self._rpc_response(result)
+        _, _, denied = self._gate(request, "scenario_read")
+        if denied:
+            return denied
+        return self._rpc_response(await self._do_stub().scenario_list())
+
+    async def _scenario(self, request, rest, params):
+        if rest.endswith("/evaluate"):
+            scenario_id = rest.removesuffix("/evaluate")
+            _, _, denied = self._gate(request, "whatif_evaluate")
+            if denied:
+                return denied
+            as_of = params.get("as_of", [None])[0]
+            result = await self._do_stub().scenario_evaluate(scenario_id, as_of)
+            return self._rpc_response(result)
+        scenario_id = rest
+        if request.method == "GET":
+            _, _, denied = self._gate(request, "scenario_read")
+            if denied:
+                return denied
+            return self._rpc_response(
+                await self._do_stub().scenario_get(scenario_id)
+            )
+        if request.method == "PUT":
+            _, token, denied = self._gate(request, "scenario_update")
+            if denied:
+                return denied
+            body = await self._json_body(request)
+            result = await self._do_stub().scenario_update(
+                token, scenario_id, body.get("name"), body.get("changes")
+            )
+            return self._rpc_response(result)
+        if request.method == "DELETE":
+            _, token, denied = self._gate(request, "scenario_delete")
+            if denied:
+                return denied
+            return self._rpc_response(
+                await self._do_stub().scenario_delete(token, scenario_id)
+            )
+        return Response.json({"error": "GET, PUT, or DELETE required"}, status=405)
+
+    # -- proposals (RC1-707) -----------------------------------------------
+
+    async def _proposals(self, request, params):
+        if request.method == "POST":
+            _, token, denied = self._gate(request, "proposal_create")
+            if denied:
+                return denied
+            body = await self._json_body(request)
+            result = await self._do_stub().proposal_create(
+                token,
+                body.get("title"),
+                body.get("scenario_id"),
+                body.get("changes"),
+                body.get("as_of"),
+            )
+            return self._rpc_response(result)
+        _, _, denied = self._gate(request, "proposal_read")
+        if denied:
+            return denied
+        status = params.get("status", [None])[0]
+        return self._rpc_response(await self._do_stub().proposal_list(status))
+
+    async def _proposal(self, request, rest):
+        if rest.endswith("/reject"):
+            proposal_id = rest.removesuffix("/reject")
+            if request.method != "POST":
+                return Response.json({"error": "POST required"}, status=405)
+            _, token, denied = self._gate(request, "proposal_reject")
+            if denied:
+                return denied
+            body = await self._json_body(request)
+            result = await self._do_stub().proposal_reject(
+                token, proposal_id, body.get("note")
+            )
+            return self._rpc_response(result)
+        if rest.endswith("/apply"):
+            proposal_id = rest.removesuffix("/apply")
+            if request.method != "POST":
+                return Response.json({"error": "POST required"}, status=405)
+            _, token, denied = self._gate(request, "proposal_apply")
+            if denied:
+                return denied
+            begin = to_py(
+                await self._do_stub().proposal_begin_apply(token, proposal_id)
+            )
+            if not begin.get("ok"):
+                return self._rpc_response(begin)
+            data = begin["data"]
+            instance = await self.env.APPLY_CHANGES.create(
+                to_js(
+                    {
+                        "params": {
+                            "proposal_id": proposal_id,
+                            "apply_id": data["apply_id"],
+                        }
+                    }
+                )
+            )
+            return Response.json({**data, "workflow_id": instance.id})
+        _, _, denied = self._gate(request, "proposal_read")
+        if denied:
+            return denied
+        return self._rpc_response(await self._do_stub().proposal_get(rest))
 
     # -- RC1-704 spike endpoints (workflow seam + pending AI live check) ---
 
@@ -273,9 +739,16 @@ class Default(WorkerEntrypoint):
             return Response.json(
                 {"seam": "python-workflow", "id": params["id"][0], "status": to_py(status)}
             )
-        instance = await self.env.APPLY_CHANGES.create()
+        # The workflow is real now (RC1-707): instances carry a proposal and
+        # an apply id, so bare spike creation would only run a failing
+        # pipeline. Status polling above stays for local verification.
         return Response.json(
-            {"seam": "python-workflow", "ok": True, "created": instance.id}
+            {
+                "seam": "python-workflow",
+                "error": "pass ?id=<workflow_id>; instances are created by"
+                " POST /api/proposals/<id>/apply",
+            },
+            status=400,
         )
 
     async def _spike_ai(self):
