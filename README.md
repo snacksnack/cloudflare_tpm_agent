@@ -60,7 +60,10 @@ real to find. Re-run `scripts/seed.py` any time to reset to the same state
 A reproducible end-to-end loop in the UI. The same loop by curl is in
 [`docs/architecture.md`](docs/architecture.md#end-to-end-flow-by-curl).
 
-1. **Ask a question.** Sign in as **Demo Planner**. In **Chat**, ask
+1. **Ask a question.** Sign in as **Demo Planner**. In the **Ask Copilot**
+   panel - pinned beside every tab, with a context line naming what's on
+   screen; Minimize collapses it to a pill that lights up when an answer
+   arrives - ask
    *"What's the status of the fleet telemetry epic?"* The answer cites
    record ids; the evidence panel shows the authoritative facts in a view
    shaped to the question (a fact grid, comparison table, dependency tree,

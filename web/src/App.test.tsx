@@ -112,7 +112,11 @@ async function buildViewerState() {
   api.sendChat.mockResolvedValue(chatResponse("[PC-1] is in progress.", ["PC-1"]));
   await loginAs("Demo Viewer");
   await sendMessage("status of PC-1", "is in progress");
-  expect(api.sendChat).toHaveBeenLastCalledWith("status of PC-1", []);
+  // The default tab is the board, so the page context names it (RC1-720).
+  expect(api.sendChat).toHaveBeenLastCalledWith("status of PC-1", [], {
+    view: "board",
+    entity: null,
+  });
   fireEvent.click(screen.getByRole("button", { name: "PC-1" }));
   await screen.findByText("Record");
 }
@@ -128,7 +132,10 @@ async function expectFreshPlannerSession() {
   // follow-up context (entities, state revision) does not leak.
   api.sendChat.mockResolvedValue(chatResponse("Fresh answer.", []));
   await sendMessage("how's the program?", "Fresh answer");
-  expect(api.sendChat).toHaveBeenLastCalledWith("how's the program?", []);
+  expect(api.sendChat).toHaveBeenLastCalledWith("how's the program?", [], {
+    view: "board",
+    entity: null,
+  });
 }
 
 describe("identity boundary", () => {
@@ -167,7 +174,7 @@ describe("identity boundary", () => {
     await screen.findByText("Logged out.");
     await loginAs("Demo Planner");
 
-    // The workspace returns on the chat tab with no leaked builder state.
+    // The workspace returns on the board tab with no leaked builder state.
     fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
     await screen.findByText(/Build a change set/);
     expect(screen.queryByLabelText("Target for row 1")).toBeNull();
@@ -186,5 +193,167 @@ describe("identity boundary", () => {
     await screen.findByText(/didn't go through/);
     // Same user, same session: the transcript stays.
     screen.getByText(/is in progress/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// RC1-720: the persistent Copilot panel
+// ---------------------------------------------------------------------------
+
+describe("persistent copilot panel (RC1-720)", () => {
+  it("keeps the conversation and an in-flight answer across minimize and navigation", async () => {
+    render(<App />);
+    await loginAs("Demo Viewer");
+    let resolveAnswer: (response: ChatResponse) => void = () => {};
+    api.sendChat.mockImplementation(
+      () => new Promise<ChatResponse>((res) => (resolveAnswer = res)),
+    );
+    const input = screen.getByLabelText("Chat message");
+    fireEvent.change(input, { target: { value: "status of PC-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Minimize while the answer is still in flight, then navigate away.
+    fireEvent.click(screen.getByRole("button", { name: "Minimize Copilot" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+
+    // The answer lands while minimized: the pill shows the new-answer
+    // indicator instead of dropping the response.
+    resolveAnswer(chatResponse("[PC-1] is in progress.", ["PC-1"]));
+    const pill = await screen.findByRole("button", {
+      name: "Restore Copilot - new answer",
+    });
+    fireEvent.click(pill);
+
+    // Restored on another tab: the whole conversation is intact and the
+    // indicator is gone (the pill only exists while minimized).
+    screen.getByText(/is in progress/);
+    expect(screen.queryByRole("button", { name: /Restore Copilot/ })).toBeNull();
+
+    // Further navigation never resets the transcript.
+    fireEvent.click(screen.getByRole("button", { name: "Proposals" }));
+    screen.getByText(/is in progress/);
+    fireEvent.click(screen.getByRole("button", { name: "Board" }));
+    screen.getByText(/is in progress/);
+  });
+
+  it("shows the active tab's context explicitly and sends it with the message", async () => {
+    render(<App />);
+    await loginAs("Demo Viewer");
+    screen.getByText(/On the Board/);
+
+    // Build a one-record scenario draft; the context line and the wire
+    // context both carry it.
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "+ Report a finish delay" }),
+    );
+    fireEvent.change(screen.getByLabelText("Target for row 1"), {
+      target: { value: "PC-9" },
+    });
+    await screen.findByText(/On an unsaved Scenarios draft \(1 change\) · PC-9/);
+
+    api.sendChat.mockResolvedValue(chatResponse("Answered.", []));
+    await sendMessage("when will it finish?", "Answered");
+    expect(api.sendChat).toHaveBeenLastCalledWith("when will it finish?", [], {
+      view: "scenarios",
+      entity: "PC-9",
+    });
+
+    // Back on the board the context returns to the view itself.
+    fireEvent.click(screen.getByRole("button", { name: "Board" }));
+    screen.getByText(/On the Board/);
+    api.sendChat.mockResolvedValue(chatResponse("Board answer.", []));
+    await sendMessage("and overall?", "Board answer");
+    // The conversation echo carries the earlier turns; only the page
+    // context is under test here.
+    expect(api.sendChat).toHaveBeenLastCalledWith(
+      "and overall?",
+      expect.any(Array),
+      { view: "board", entity: null },
+    );
+  });
+});
+
+describe("copilot review checks (RC1-720)", () => {
+  it("an answer keeps the context it was asked under when navigation happens mid-flight", async () => {
+    render(<App />);
+    await loginAs("Demo Viewer");
+    let resolveAnswer: (response: ChatResponse) => void = () => {};
+    api.sendChat.mockImplementation(
+      () => new Promise<ChatResponse>((res) => (resolveAnswer = res)),
+    );
+    fireEvent.change(screen.getByLabelText("Chat message"), {
+      target: { value: "status of PC-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Navigate and change the on-screen context while the request is in
+    // flight: open Scenarios and point a draft row at PC-9.
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "+ Report a finish delay" }),
+    );
+    fireEvent.change(screen.getByLabelText("Target for row 1"), {
+      target: { value: "PC-9" },
+    });
+
+    resolveAnswer(chatResponse("[PC-1] is in progress.", ["PC-1"]));
+    await screen.findByText(/is in progress/);
+
+    // The request went out exactly once, with the context it was asked
+    // under (the board) - navigation did not relabel or re-send it.
+    expect(api.sendChat).toHaveBeenCalledTimes(1);
+    expect(api.sendChat).toHaveBeenLastCalledWith("status of PC-1", [], {
+      view: "board",
+      entity: null,
+    });
+
+    // Only the *next* question picks up the new page's context.
+    api.sendChat.mockResolvedValue(chatResponse("Second answer.", []));
+    await sendMessage("and now?", "Second answer");
+    expect(api.sendChat).toHaveBeenLastCalledWith(
+      "and now?",
+      expect.any(Array),
+      { view: "scenarios", entity: "PC-9" },
+    );
+  });
+
+  it("overlay focus: enters the panel, is trapped at the edges, returns to the launcher", async () => {
+    // Narrow viewport: the workspace starts minimized and the open panel
+    // is the full-screen overlay, where the focus trap is active.
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList) as typeof window.matchMedia;
+    try {
+      render(<App />);
+      await loginAs("Demo Viewer");
+      const pill = screen.getByRole("button", { name: "Restore Copilot" });
+      fireEvent.click(pill);
+
+      // Focus enters the overlay (the composer).
+      const input = screen.getByLabelText("Chat message");
+      expect(document.activeElement).toBe(input);
+
+      // Tab from the last focusable wraps to the first; Shift+Tab from the
+      // first wraps back - focus never escapes into the page behind.
+      const minimize = screen.getByRole("button", { name: "Minimize Copilot" });
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(document.activeElement).toBe(minimize);
+      fireEvent.keyDown(minimize, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(input);
+
+      // Closing the overlay returns focus to the launcher pill.
+      fireEvent.click(minimize);
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Restore Copilot" }),
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

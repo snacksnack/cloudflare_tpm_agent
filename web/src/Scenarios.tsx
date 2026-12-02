@@ -28,6 +28,8 @@ import {
   roleGateReason,
   storyMoves,
 } from "./scenarioLib";
+import { soleKey } from "./copilotLib";
+import type { TabContext } from "./Workspace";
 import type {
   BoardData,
   ChangeKind,
@@ -43,6 +45,9 @@ interface ScenariosProps {
   active: boolean;
   onSessionLost: (reason: string) => void;
   onProposalCreated: (id: string) => void;
+  /** RC1-720: report what this tab has on screen (the draft and the single
+   * record it targets, if any) for the Copilot's explicit page context. */
+  onPageContext?: (context: TabContext | null) => void;
 }
 
 /** Guided what-if workflow (RC1-719): define changes → review impact →
@@ -57,6 +62,7 @@ export default function Scenarios({
   active,
   onSessionLost,
   onProposalCreated,
+  onPageContext,
 }: ScenariosProps) {
   const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
   const [rows, setRows] = useState<BuilderRow[]>([]);
@@ -69,6 +75,28 @@ export default function Scenarios({
   const [notice, setNotice] = useState<string | null>(null);
 
   const isPlanner = roleAllows(user.role, "planner");
+
+  // RC1-720: what this tab has on screen, for the Copilot's explicit page
+  // context. The entity is the draft's single target record (never a guess
+  // between several); keys are reported as typed - the server revalidates
+  // them as untrusted.
+  useEffect(() => {
+    if (!onPageContext) return;
+    const keys = [
+      ...new Set(rows.map((row) => row.key.trim()).filter(Boolean)),
+    ];
+    const trimmed = name.trim();
+    if (rows.length === 0 && !trimmed) {
+      onPageContext(null);
+      return;
+    }
+    onPageContext({
+      label: trimmed
+        ? `the Scenarios draft "${trimmed}"`
+        : `an unsaved Scenarios draft (${rows.length} change${rows.length === 1 ? "" : "s"})`,
+      entity: soleKey(keys),
+    });
+  }, [rows, name, onPageContext]);
 
   const fail = useCallback(
     (err: unknown) => {

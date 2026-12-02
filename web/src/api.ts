@@ -3,7 +3,12 @@
 // The client never decides permissions: it renders what the server returns,
 // including 401/403 bodies (PRD: no client-only permission logic).
 
-import type { ChatResponse, SessionInfo, WireTurn } from "./types";
+import type {
+  ChatResponse,
+  SessionInfo,
+  WirePageContext,
+  WireTurn,
+} from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -60,11 +65,16 @@ export function logout(): Promise<{ ok: boolean }> {
 export function sendChat(
   message: string,
   conversation: WireTurn[],
+  pageContext: WirePageContext | null = null,
 ): Promise<ChatResponse> {
   return request<ChatResponse>("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, conversation }),
+    body: JSON.stringify({
+      message,
+      conversation,
+      ...(pageContext ? { page_context: pageContext } : {}),
+    }),
   });
 }
 

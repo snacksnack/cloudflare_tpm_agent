@@ -219,3 +219,65 @@ untouched; everything below is presentation in `web/src/evidenceLib.ts`
   field), and the panel renders the generic fact tree instead - shown,
   never hidden or misrendered. When a view does render, the same tree
   sits behind a closed-by-default "Raw evidence" disclosure.
+
+## Persistent Copilot panel (RC1-720)
+
+One conversation, mounted once in the workspace beside the tab panes -
+never per tab - so the transcript, the evidence inspector, and any
+in-flight answer survive navigation between Board, Scenarios, and
+Proposals. The chat API stays surface-agnostic; the one contract addition
+is `page_context`, below.
+
+- **Minimize keeps the panel mounted.** Minimizing hides the panel
+  (`[hidden]` beats the flex display) and hands its column back to the
+  page; a fixed "Ask Copilot" pill is the way back. An answer that lands
+  while minimized lights a blue dot on the pill - blue as look-here,
+  never a status - and restoring the panel clears it (restoring *is*
+  seeing). Nothing is cancelled or dropped by minimizing or navigating.
+- **On-screen context is explicit, untrusted, and lowest-precedence.**
+  A line under the panel header names what is on screen ("On the Board",
+  "On the Scenarios draft …", "On the proposal PRP-n (…) · PC-k"), built
+  from what each tab reports: the scenario draft's name/change count and
+  its single target record, or the selected proposal and its single
+  changed record (`soleKey` - with several records on screen no entity is
+  sent; the panel never guesses between them). Only `{view, entity}` go
+  on the wire as `page_context`. The server revalidates the entity
+  against the store and consults it only after explicit keys, named
+  records, confident fuzzy matches, and conversational follow-up context
+  have all come up empty - page context never silently replaces a
+  conversational reference, an ambiguous message still clarifies, an
+  unknown explicit key still refuses, and `page_context` never carries a
+  change set (pytest-pinned in tests/test_chat.py). Chat-driven scenario
+  editing stays out of scope.
+- **Cited records highlight where they live.** Board rows whose story is
+  in the *selected* answer's `citations` get a blue `◆ cited` chip and
+  row tint (blue = look here), join the timeline spotlight so the fold
+  never hides a citation, and a collapsed epic's summary counts its
+  cited stories instead of silently swallowing them. The citation set is
+  exactly the backend's `citations` - the same restriction as citation
+  chips in prose and views.
+- **The evidence panel rides inside the rail**, below the composer with
+  its own scroll, rendered once an answer is selected or a record is
+  open - the authoritative-facts half of every answer stays one glance
+  away on every tab.
+- **Page context is captured at send time.** The wire `page_context` is
+  read when the message is sent; navigating or editing a draft while the
+  answer is in flight changes only the *next* question's context, never
+  the one already asked (vitest-pinned). Answers carry no page-context
+  label of their own - their provenance is the response's as-of /
+  revision / sources line.
+- **Narrow screens get an overlay, not a crushed rail.** Under 900px the
+  workspace is one column; the panel starts minimized and opens as a
+  full-viewport overlay (Minimize is the way back). On desktop the rail
+  starts open. Keyboard focus follows the overlay: opening it moves
+  focus to the composer, Tab and Shift+Tab wrap at the panel's edges so
+  focus never escapes into the page behind (the trap is off on desktop,
+  where the rail sits in the page's normal tab order), and closing
+  returns focus to the launcher pill - all skipped on mount so the panel
+  never steals focus from a loading page.
+- **Identity boundaries are unchanged and re-pinned.** The panel lives
+  inside the user-keyed workspace, so logout, session expiry, and
+  identity change still clear the transcript, the inspector, the echoed
+  follow-up context, and now the page-context and cited-record state
+  with it; a network failure keeps the same user's conversation
+  (App.test.tsx).

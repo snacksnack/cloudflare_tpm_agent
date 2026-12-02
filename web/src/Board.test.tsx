@@ -239,3 +239,47 @@ describe("epic collapse", () => {
     expect(screen.getByText(/Calm work/)).toBeTruthy();
   });
 });
+
+describe("copilot-cited records (RC1-720)", () => {
+  const data = boardData({
+    epics: [
+      epic("PC-1", [
+        story({ key: "PC-12", title: "Cited story" }),
+        story({ key: "PC-13", title: "Bystander story" }),
+      ]),
+    ],
+  });
+
+  function renderWithCited(cited: Set<string>) {
+    return render(
+      <Board
+        board={data}
+        boardError={null}
+        onRefresh={() => {}}
+        onSessionLost={() => {}}
+        active={false}
+        citedKeys={cited}
+      />,
+    );
+  }
+
+  it("marks cited rows, keeps them out of the fold, and counts them on collapsed epics", () => {
+    renderWithCited(new Set(["PC-12"]));
+    // No attention items, so the epic starts collapsed: the summary line
+    // still says a cited story is inside.
+    expect(screen.getByText(/1 cited/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /PC-1 · Epic PC-1/ }));
+    // The cited story is spotlighted with its marker; the bystander is
+    // behind the quiet-stories disclosure, not silently dropped.
+    expect(screen.getByText(/Cited story/)).toBeTruthy();
+    expect(screen.getByText(/◆ cited/)).toBeTruthy();
+    expect(screen.queryByText(/Bystander story/)).toBeNull();
+    fireEvent.click(screen.getByText(/1 more story, no attention items/));
+    expect(screen.getByText(/Bystander story/)).toBeTruthy();
+  });
+
+  it("renders no marker when the selected answer cites nothing", () => {
+    renderWithCited(new Set());
+    expect(screen.queryByText(/cited/)).toBeNull();
+  });
+});

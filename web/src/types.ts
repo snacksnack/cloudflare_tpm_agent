@@ -78,6 +78,27 @@ export interface WireTurn {
 }
 
 // ---------------------------------------------------------------------------
+// RC1-720: the persistent Copilot panel's on-screen context
+// ---------------------------------------------------------------------------
+
+/** What the workspace has on screen when a message is sent. `label` is the
+ * display line in the panel; only `view` and `entity` go on the wire
+ * (`page_context`), where the server treats them as untrusted: the entity
+ * is revalidated against the store and used only as the lowest-precedence
+ * reference source - conversational references always win. */
+export interface PageContext {
+  view: "board" | "scenarios" | "proposals";
+  label: string;
+  entity: string | null;
+}
+
+/** The wire shape of `page_context` on POST /api/chat. */
+export interface WirePageContext {
+  view: string;
+  entity: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // RC1-710: board, scenarios, proposals (shapes mirror src/board.py and
 // src/change_control.py; the backend is the source of truth)
 // ---------------------------------------------------------------------------
