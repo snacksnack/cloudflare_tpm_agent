@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import program_fixtures  # noqa: E402  (path set up above)
+import remaining_fixtures  # noqa: E402
 
 
 def _post(url, token, payload):
@@ -64,9 +65,15 @@ def main(argv=None):
         fixture = program_fixtures.generate_program(
             seed=args.seed, reference_date=args.reference_date
         )
+        remaining_report = remaining_fixtures.generate_remaining_report(
+            reference_date=args.reference_date
+        )
         print(f"fixture digest: {program_fixtures.fixture_digest(fixture)}")
+        print(f"remaining report digest: {remaining_fixtures.report_digest(remaining_report)}")
         status, body = _post(
-            f"{args.url}/api/admin/seed", args.token, {"fixture": fixture}
+            f"{args.url}/api/admin/seed",
+            args.token,
+            {"fixture": fixture, "remaining_report": remaining_report},
         )
 
     print(f"HTTP {status}")

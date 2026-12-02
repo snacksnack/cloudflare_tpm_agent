@@ -122,3 +122,33 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > Implement RC1-705 using SQLite-backed Durable Object storage. Create the PRD's schema and deterministic fixture generator, including cross-epic dependencies, plausible history, sprint capacity, and seeded data-quality problems. Use a fixed seed and explicit reference date so repeated generation is byte-identical. Implement entity lookup, fuzzy search, dependency traversal in both directions, and history queries. Keep fixture generation separate from its storage sink for the future Jira export. Protect seed/reset operations and test persistence, queries, and reproducibility.
 
 *Outcome:* RC1-705 implemented on branch `rc1-705-do-schema-fixtures`. Full SQLite schema in the Durable Object (epics, stories, dependencies, history, milestones, sprints, capacity, team, plus empty scenarios/proposals for RC1-707); deterministic generator in `src/program_fixtures.py` (33 stories, 5 epics, 24 dependency edges with cross-epic links and a 6-node transitive chain, 100 backdated history events, seeded imperfections) with a golden SHA-256 digest test; generation separated from sinks (`src/fixture_sinks.py`, `scripts/seed.py`); read APIs for entity lookup, fuzzy search, dependency traversal both directions, and history; admin seed/reset behind a bearer token that fails closed. 46 tests pass; live curl checks answered C1-C4 and C7, and the digest computed inside the DO matched the locally generated one byte for byte (after switching fixture numbers to ints - the RPC hop turns 3.0 into 3, recorded in ADR-001).
+
+### 17. PR #2 merged
+
+> ok. i merged pr #2.
+
+*Outcome:* Post-merge cleanup: main synced, story branch deleted, CI on main verified green. RC1-705 marked Done.
+
+### 18. Session close
+
+> ok. i'll start a new session for 706.
+
+*Outcome:* Session ends with RC1-705 Done. RC1-706 (scheduler) starts in a new session.
+
+### 19. Start RC1-706 (new session)
+
+> Implement RC1-706 using its updated scheduling conventions and acceptance criteria. Read the PRD and existing RC1-705 implementation first. Document assumptions, run the required tests, and preserve prompt history. Flag material conflicts before proceeding; do not deploy or change Cloudflare resources.
+
+*Outcome:* RC1-706 implemented on branch `rc1-706-scheduler`: pure deterministic engine in `src/scheduler.py` (integer-minute effort, Mon-Fri calendar, resource-constrained day-by-day forecast with documented allocation order, dependency-only critical path/slack labeled separately, milestone forecasts with evidence completeness and labeled lower bounds, scenario support keeping target changes / finish delays / added effort distinct) and the documented days-to-minutes conversion from the RC1-705 store in `src/schedule_adapter.py` (round(days * 480); RC1-705 fixtures and golden digest untouched). Conventions plus an executable worked example in `docs/scheduling.md`. No material conflicts found; the one judgment call - RC1-705 data carries no explicit remaining effort, so in-progress fixture stories forecast as `incomplete` until `remaining_overrides` supply values - is documented as the convention working as intended. 41 new tests; full suite 87 passing. No deploy, no Cloudflare account access.
+
+### 20. Remaining-effort fixtures (design discussion)
+
+> Hmmm. I am uncomfortable with these fixtures lacking remaining effort and would like to address it before moving on. We should (1) Give most active fixture stories explicit, synthetic remaining-effort values, labeled as owner-provided estimates, (2) leave one or two missing to demonstrate uncertainty handling and risk surfacing, and (3) ensure at least one complete dependency chain has the estimates and capacity needed for a useful what-if forecast. We probably don't need to discard the existing fixture work. A deterministic supplemental fixture containing remaining-effort values can feed the adapter's override mechanism while preserving the original fixture digest. The application should eventually persist and audit changes to those values. I definitely don't want to infer remaining effort from elapsed time just to make the demo work. Supplying realistic synthetic inputs is seems appropriate. What do you think?
+
+*Outcome:* Plan endorsed with one refinement: store the owner reports in the Durable Object (a `remaining_reports` table, a compatible schema extension) rather than only a side file, so the DO stays self-contained for RC1-708 chat and RC1-707 gets the natural place to persist and audit changes (proposal updates append history events - noted for RC1-707's scope). Coverage proposal: owner reports for seven of nine active stories; PC-16 (stale) and PC-32 (unestimated) deliberately left unknown so C9 risk surfacing keeps real findings; Marcus becomes unknown-free, enabling the PRD's flagship "PC-23 slips a week" what-if through PC-23 -> PC-24. Recommended a second commit on PR #3 over a stacked or follow-up PR.
+
+### 21. Remaining-effort fixtures (go-ahead)
+
+> I agree with a second commit on PR #3.
+
+*Outcome:* Second commit on `rc1-706-scheduler`: deterministic owner-report fixture `src/remaining_fixtures.py` (seven hand-chosen reports, own golden digest; PC-16 and PC-32 deliberately unreported), `remaining_reports` table seeded through the sink/DO/seed-script paths, adapter merges reports as explicit remaining effort with `remaining_source` provenance (`override` > `owner_report` > `done` > `estimate_default` > unknown) echoed by the engine. RC1-705 program fixture digest untouched (pinned by a test). What-if tests: a five-working-day PC-23 slip is absorbed by Marcus's other started work (empty downstream diff), a ten-day slip pushes PC-24. 11 new tests; suite at 98. RC1-707 scope gains the persist-and-audit line for remaining-effort changes.

@@ -46,7 +46,10 @@ ADMIN_TOKEN=pick-a-local-token uv run python scripts/seed.py
 
 `python src/program_fixtures.py` prints the fixture JSON (`--digest` for its
 SHA-256); generation is separate from storage, so the same fixture dict can
-later feed a `jira-create` sink (see `src/fixture_sinks.py`).
+later feed a `jira-create` sink (see `src/fixture_sinks.py`). Seeding also
+writes a second deterministic fixture - owner-reported remaining effort
+(`src/remaining_fixtures.py`, its own digest) - which the scheduling engine
+uses for forecasts; see `docs/scheduling.md`.
 
 ## API
 
@@ -74,5 +77,6 @@ uv run pytest
 ## Docs
 
 - `docs/prd.md` - product requirements
+- `docs/scheduling.md` - scheduling engine conventions and worked example
 - `docs/adr/` - architecture decision records
 - `docs/prompt-history.md` - development prompt history (assignment requirement)
