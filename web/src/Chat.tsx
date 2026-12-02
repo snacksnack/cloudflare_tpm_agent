@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { ApiError, fetchEntity, sendChat } from "./api";
 import { describePageContext, wirePageContext } from "./copilotLib";
 import EvidencePanel, { type InspectorState } from "./EvidencePanel";
@@ -26,6 +32,20 @@ const CONTEXT_TITLE =
   " revalidates it as untrusted, and it never overrides what the" +
   " conversation is already about - an ambiguous question is clarified," +
   " not guessed.";
+
+// What counts as keyboard-reachable inside the panel, for the overlay's
+// focus trap. Disabled controls are skipped, as the browser would.
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]),' +
+  ' select:not([disabled]), textarea:not([disabled]), summary,' +
+  ' [tabindex]:not([tabindex="-1"])';
+
+/** Whether the panel is currently the narrow-screen overlay (the CSS
+ * breakpoint in app.css). On desktop the rail sits in the page's normal
+ * tab order and must not trap focus. */
+function isOverlay(): boolean {
+  return window.matchMedia?.("(max-width: 900px)").matches ?? false;
+}
 
 interface ChatProps {
   user: User;
@@ -61,10 +81,45 @@ export default function Chat({
   const [inspector, setInspector] = useState<InspectorState | null>(null);
   const [unseen, setUnseen] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const composerRef = useRef<HTMLInputElement>(null);
+  const pillRef = useRef<HTMLButtonElement>(null);
   // The send callback resolves after minimize/restore clicks; a ref keeps
   // the indicator decision on the panel's state at answer time.
   const minimizedRef = useRef(minimized);
   minimizedRef.current = minimized;
+
+  // Keyboard focus follows the toggle: restoring moves it into the panel
+  // (the composer), minimizing returns it to the launcher pill. Skipped on
+  // mount so the panel never steals focus from the page it loads into.
+  const prevMinimizedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const prev = prevMinimizedRef.current;
+    prevMinimizedRef.current = minimized;
+    if (prev === null || prev === minimized) return;
+    if (minimized) pillRef.current?.focus();
+    else composerRef.current?.focus();
+  }, [minimized]);
+
+  // In the narrow-screen overlay, Tab wraps at the panel's edges so focus
+  // never escapes into the page behind it. The desktop rail is part of the
+  // page's normal tab order, so the trap stays off there.
+  const trapFocus = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Tab" || !isOverlay()) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const focusables = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  }, []);
 
   useEffect(() => {
     const el = transcriptRef.current;
@@ -153,7 +208,13 @@ export default function Chat({
 
   return (
     <>
-      <section className="copilot" aria-label="Copilot" hidden={minimized}>
+      <section
+        className="copilot"
+        aria-label="Copilot"
+        hidden={minimized}
+        ref={panelRef}
+        onKeyDown={trapFocus}
+      >
         <header className="copilot-head">
           <h2 className="section-label">Ask Copilot</h2>
           <button
@@ -221,6 +282,7 @@ export default function Chat({
         >
           <input
             type="text"
+            ref={composerRef}
             value={draft}
             placeholder={`Ask as ${user.name}…`}
             onChange={(event) => setDraft(event.target.value)}
@@ -244,6 +306,7 @@ export default function Chat({
       {minimized && (
         <button
           className="copilot-pill"
+          ref={pillRef}
           onClick={onToggleMinimized}
           aria-label={
             unseen ? "Restore Copilot - new answer" : "Restore Copilot"

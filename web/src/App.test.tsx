@@ -273,3 +273,87 @@ describe("persistent copilot panel (RC1-720)", () => {
     );
   });
 });
+
+describe("copilot review checks (RC1-720)", () => {
+  it("an answer keeps the context it was asked under when navigation happens mid-flight", async () => {
+    render(<App />);
+    await loginAs("Demo Viewer");
+    let resolveAnswer: (response: ChatResponse) => void = () => {};
+    api.sendChat.mockImplementation(
+      () => new Promise<ChatResponse>((res) => (resolveAnswer = res)),
+    );
+    fireEvent.change(screen.getByLabelText("Chat message"), {
+      target: { value: "status of PC-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // Navigate and change the on-screen context while the request is in
+    // flight: open Scenarios and point a draft row at PC-9.
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "+ Report a finish delay" }),
+    );
+    fireEvent.change(screen.getByLabelText("Target for row 1"), {
+      target: { value: "PC-9" },
+    });
+
+    resolveAnswer(chatResponse("[PC-1] is in progress.", ["PC-1"]));
+    await screen.findByText(/is in progress/);
+
+    // The request went out exactly once, with the context it was asked
+    // under (the board) - navigation did not relabel or re-send it.
+    expect(api.sendChat).toHaveBeenCalledTimes(1);
+    expect(api.sendChat).toHaveBeenLastCalledWith("status of PC-1", [], {
+      view: "board",
+      entity: null,
+    });
+
+    // Only the *next* question picks up the new page's context.
+    api.sendChat.mockResolvedValue(chatResponse("Second answer.", []));
+    await sendMessage("and now?", "Second answer");
+    expect(api.sendChat).toHaveBeenLastCalledWith(
+      "and now?",
+      expect.any(Array),
+      { view: "scenarios", entity: "PC-9" },
+    );
+  });
+
+  it("overlay focus: enters the panel, is trapped at the edges, returns to the launcher", async () => {
+    // Narrow viewport: the workspace starts minimized and the open panel
+    // is the full-screen overlay, where the focus trap is active.
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList) as typeof window.matchMedia;
+    try {
+      render(<App />);
+      await loginAs("Demo Viewer");
+      const pill = screen.getByRole("button", { name: "Restore Copilot" });
+      fireEvent.click(pill);
+
+      // Focus enters the overlay (the composer).
+      const input = screen.getByLabelText("Chat message");
+      expect(document.activeElement).toBe(input);
+
+      // Tab from the last focusable wraps to the first; Shift+Tab from the
+      // first wraps back - focus never escapes into the page behind.
+      const minimize = screen.getByRole("button", { name: "Minimize Copilot" });
+      fireEvent.keyDown(input, { key: "Tab" });
+      expect(document.activeElement).toBe(minimize);
+      fireEvent.keyDown(minimize, { key: "Tab", shiftKey: true });
+      expect(document.activeElement).toBe(input);
+
+      // Closing the overlay returns focus to the launcher pill.
+      fireEvent.click(minimize);
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Restore Copilot" }),
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+});

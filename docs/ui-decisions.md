@@ -260,10 +260,21 @@ is `page_context`, below.
   its own scroll, rendered once an answer is selected or a record is
   open - the authoritative-facts half of every answer stays one glance
   away on every tab.
+- **Page context is captured at send time.** The wire `page_context` is
+  read when the message is sent; navigating or editing a draft while the
+  answer is in flight changes only the *next* question's context, never
+  the one already asked (vitest-pinned). Answers carry no page-context
+  label of their own - their provenance is the response's as-of /
+  revision / sources line.
 - **Narrow screens get an overlay, not a crushed rail.** Under 900px the
   workspace is one column; the panel starts minimized and opens as a
   full-viewport overlay (Minimize is the way back). On desktop the rail
-  starts open.
+  starts open. Keyboard focus follows the overlay: opening it moves
+  focus to the composer, Tab and Shift+Tab wrap at the panel's edges so
+  focus never escapes into the page behind (the trap is off on desktop,
+  where the rail sits in the page's normal tab order), and closing
+  returns focus to the launcher pill - all skipped on mount so the panel
+  never steals focus from a loading page.
 - **Identity boundaries are unchanged and re-pinned.** The panel lives
   inside the user-keyed workspace, so logout, session expiry, and
   identity change still clear the transcript, the inspector, the echoed
