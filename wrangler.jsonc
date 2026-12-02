@@ -23,6 +23,11 @@
     }
   ],
   "ai": { "binding": "AI" },
+  // Narration model + AI Gateway ids (RC1-708): configuration, not code.
+  "vars": {
+    "LLAMA_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "AI_GATEWAY_ID": "program-copilot"
+  },
   "assets": {
     "directory": "web/dist",
     "binding": "ASSETS",

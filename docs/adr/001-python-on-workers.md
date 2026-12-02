@@ -131,6 +131,14 @@ a hunch. Record any triggered fallback in a follow-up ADR.
 - The AI seam's first authorized exercise is a prerequisite for RC1-708
   (grounded chat); schedule it with the deploy/login authorization
   conversation.
+- Update (2026-12-01, RC1-708): grounded chat shipped without that exercise.
+  Everything deterministic (C1-C11 evidence, citations, refusal,
+  clarification, proposal flow) is verified live under the offline config;
+  the Workers AI narration path is written (model and gateway ids from
+  wrangler `vars`) but its live inference check **remains blocked on
+  authorization** and still follows the five-step protocol above. Until it
+  runs, chat answers label themselves `model.narrator: "deterministic"` -
+  mocked/deterministic narration is never presented as model output.
 - `wrangler.offline.jsonc` (canonical config minus the AI binding) stays in the
   repo so reviewers without a Cloudflare account can run everything except AI;
   a test keeps it in sync with `wrangler.jsonc`.

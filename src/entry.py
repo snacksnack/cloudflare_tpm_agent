@@ -4,6 +4,13 @@ RC1-705: SQLite-backed program state in a Durable Object, deterministic
 fixture seeding, and the read APIs (entity lookup, fuzzy search, dependency
 traversal, history).
 
+RC1-708: grounded chat. POST /api/chat routes a message to a PRD capability,
+gathers evidence inside the Durable Object (src/chat.py, read-only), then
+narrates with Llama 3.3 on Workers AI via AI Gateway (model and gateway ids
+from wrangler config vars). Narration is validated against the evidence's
+record ids; without an AI binding a labeled deterministic rendering of the
+same evidence answers instead. The model never writes state.
+
 RC1-707: signed-session auth with seeded demo users (src/auth.py), scenario
 CRUD and what-if evaluation, proposals bound to an exact change set and
 state revision, and the apply pipeline coordinated by ApplyChangesWorkflow
@@ -33,15 +40,20 @@ from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import auth
 import change_control
+import chat
 import program_fixtures
 import program_store
 import remaining_fixtures
 from fixture_sinks import StoreSink
 
-LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-AI_GATEWAY_ID = "program-copilot"
+# Model and gateway ids come from wrangler config vars (RC1-708 rule:
+# configurable, not hardcoded); these are only the documented defaults the
+# config also carries, used if a var is ever absent.
+DEFAULT_LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+DEFAULT_AI_GATEWAY_ID = "program-copilot"
 
 SESSION_COOKIE = "session"
+NARRATION_MAX_TOKENS = 1024
 
 
 def to_js(obj):
@@ -165,6 +177,21 @@ class ProgramStateDO(DurableObject):
 
     async def history(self, filters):
         return program_store.history(self.db, **to_py(filters))
+
+    # -- grounded chat (RC1-708) -------------------------------------------
+
+    async def chat_gather(self, message, conversation, as_of):
+        """Deterministic half of a chat turn: intent routing, reference
+        resolution, evidence retrieval, scheduling math. Read-only - the
+        narration model never reaches the Durable Object."""
+        return _guarded(
+            lambda: chat.gather(
+                self.db,
+                to_py(message),
+                conversation=to_py(conversation),
+                as_of=to_py(as_of),
+            )
+        )
 
     # -- scenarios + what-ifs (RC1-707) -----------------------------------
 
@@ -362,6 +389,8 @@ class Default(WorkerEntrypoint):
                 )
             if path == "/api/history":
                 return await self._history(request, params)
+            if path == "/api/chat":
+                return await self._chat(request)
             if path == "/api/whatif":
                 return await self._whatif(request)
             if path == "/api/scenarios":
@@ -628,6 +657,158 @@ class Default(WorkerEntrypoint):
         body = to_py(await request.json()) if request.body is not None else {}
         return body or {}
 
+    # -- grounded chat (RC1-708) ---------------------------------------------
+
+    def _model_config(self):
+        return (
+            getattr(self.env, "LLAMA_MODEL", None) or DEFAULT_LLAMA_MODEL,
+            getattr(self.env, "AI_GATEWAY_ID", None) or DEFAULT_AI_GATEWAY_ID,
+        )
+
+    async def _narrate(self, gathered):
+        """Narrate the gathered evidence. Workers AI (Llama 3.3 via AI
+        Gateway) when the binding exists; otherwise the labeled
+        deterministic rendering, so unauthenticated local dev still answers
+        every capability grounded. Model output is validated against the
+        evidence and discarded for the deterministic rendering on failure.
+        """
+        model_id, gateway_id = self._model_config()
+        if not hasattr(self.env, "AI"):
+            return chat.render_deterministic(gathered), {
+                "narrator": "deterministic",
+                "model": None,
+                "gateway": None,
+                "note": (
+                    "AI binding absent (offline config); Workers AI live"
+                    " inference remains blocked on account authorization"
+                    " (ADR-001). This narration is deterministic, from the"
+                    " same evidence."
+                ),
+            }
+        try:
+            result = to_py(
+                await self.env.AI.run(
+                    model_id,
+                    to_js(
+                        {
+                            "messages": chat.narration_messages(gathered),
+                            "max_tokens": NARRATION_MAX_TOKENS,
+                        }
+                    ),
+                    to_js({"gateway": {"id": gateway_id}}),
+                )
+            )
+        except Exception as exc:
+            return chat.render_deterministic(gathered), {
+                "narrator": "deterministic",
+                "model": model_id,
+                "gateway": gateway_id,
+                "fallback_reason": f"Workers AI call failed: {exc}",
+            }
+        text = result.get("response") if isinstance(result, dict) else None
+        ok, detail = chat.validate_narration(text, gathered["citation_ids"])
+        if not ok:
+            return chat.render_deterministic(gathered), {
+                "narrator": "deterministic",
+                "model": model_id,
+                "gateway": gateway_id,
+                "fallback_reason": f"model narration rejected: {detail}",
+            }
+        meta = {"narrator": "workers-ai", "model": model_id, "gateway": gateway_id}
+        if isinstance(result, dict) and isinstance(result.get("usage"), dict):
+            meta["usage"] = result["usage"]
+        return text, meta
+
+    async def _chat(self, request):
+        """Surface-agnostic chat turn (PRD: web now, Slack later).
+
+        Body: {"message": str, "conversation": [turn...], "as_of": iso?}.
+        A turn is {"role", "content", "context"}; clients echo back each
+        response's `context` to enable follow-ups ("what depends on it?",
+        "apply that change"). No cookies or web assumptions below this
+        handler: a Slack adapter maps its user to a session and POSTs the
+        same body. Needs a viewer session; proposal creation inside a turn
+        additionally needs planner (checked here AND in the DO)."""
+        if request.method != "POST":
+            return Response.json({"error": "POST required"}, status=405)
+        actor, token, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
+        body = await self._json_body(request)
+        gathered_rpc = to_py(
+            await self._do_stub().chat_gather(
+                body.get("message"), body.get("conversation"), body.get("as_of")
+            )
+        )
+        if not gathered_rpc.get("ok"):
+            return self._rpc_response(gathered_rpc)
+        gathered = gathered_rpc["data"]
+
+        # C6: the only write a chat turn can trigger. The change set was
+        # parsed and validated deterministically in the DO; the model has no
+        # part in it and has not run yet. Role is enforced here and again
+        # inside the DO's proposal_create.
+        proposal_request = gathered.get("proposal_request")
+        if proposal_request:
+            if not auth.has_role(actor, proposal_request["required_role"]):
+                gathered["proposal_request"] = None
+                gathered["refusal"] = {
+                    "reason": (
+                        "creating a proposal requires the"
+                        f" {proposal_request['required_role']} role (you are"
+                        f" {actor['role']})"
+                    )
+                }
+                gathered["evidence"] = {}
+                gathered["citation_ids"] = []
+            else:
+                created = to_py(
+                    await self._do_stub().proposal_create(
+                        token,
+                        proposal_request["title"],
+                        None,
+                        proposal_request["changes"],
+                        proposal_request["as_of"],
+                    )
+                )
+                if created.get("ok"):
+                    gathered["evidence"]["proposal"] = created["data"]
+                    gathered["citation_ids"] = sorted(
+                        set(gathered["citation_ids"]) | {created["data"]["id"]}
+                    )
+                else:
+                    gathered["refusal"] = {
+                        "reason": "proposal creation failed: "
+                        + str(created.get("error"))
+                    }
+                    gathered["evidence"] = {}
+                    gathered["citation_ids"] = []
+
+        if gathered.get("refusal") or gathered.get("clarification") or not gathered[
+            "citation_ids"
+        ]:
+            answer = chat.render_deterministic(gathered)
+            model_meta = {"narrator": "deterministic", "model": None, "gateway": None}
+        else:
+            answer, model_meta = await self._narrate(gathered)
+
+        return Response.json(
+            {
+                "answer": answer,
+                "intent": gathered["intent"],
+                "grounded": bool(gathered["citation_ids"])
+                and not gathered.get("refusal"),
+                "citations": gathered["citation_ids"],
+                "evidence": gathered["evidence"],
+                "clarification": gathered.get("clarification"),
+                "refusal": gathered.get("refusal"),
+                "context": gathered["context"],
+                "as_of_date": gathered["as_of_date"],
+                "state_revision": gathered["state_revision"],
+                "model": model_meta,
+            }
+        )
+
     async def _whatif(self, request):
         if request.method != "POST":
             return Response.json({"error": "POST required"}, status=405)
@@ -788,9 +969,10 @@ class Default(WorkerEntrypoint):
                 },
                 status=503,
             )
+        model_id, gateway_id = self._model_config()
         try:
             result = await self.env.AI.run(
-                LLAMA_MODEL,
+                model_id,
                 to_js(
                     {
                         "messages": [
@@ -802,7 +984,7 @@ class Default(WorkerEntrypoint):
                         "max_tokens": 10,
                     }
                 ),
-                to_js({"gateway": {"id": AI_GATEWAY_ID}}),
+                to_js({"gateway": {"id": gateway_id}}),
             )
             return Response.json(
                 {"seam": "workers-ai-gateway", "ok": True, "result": to_py(result)}

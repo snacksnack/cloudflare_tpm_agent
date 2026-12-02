@@ -75,6 +75,7 @@ the Durable Object** on every mutating call; the UI never gates alone.
 |---|---|
 | `GET /api/health` | component reachability |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
+| `POST /api/chat` | grounded chat (RC1-708): `{"message", "conversation"?, "as_of"?}` -> answer + citations + evidence; see below |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key (`PC-1`, `PC-23`, `march-launch`, `sprint-23`, `marcus`) |
 | `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |
@@ -112,6 +113,36 @@ curl -s 'localhost:8787/api/history?since=2026-12-02' -H "Authorization: Bearer 
 Spike endpoints kept from RC1-704: `/api/spike/workflow?id=<id>` (poll a
 workflow instance) and `/api/spike/ai` (awaiting the authorized live check;
 structured 503 under the offline config).
+
+## Grounded chat (RC1-708)
+
+`POST /api/chat` answers the PRD's C1-C11 questions grounded in the store:
+intent routing, reference resolution (explicit keys, fuzzy text, follow-ups),
+and every date/number are deterministic code; Llama 3.3 on Workers AI, routed
+through AI Gateway (`LLAMA_MODEL` / `AI_GATEWAY_ID` vars in `wrangler.jsonc`),
+only narrates from the returned evidence, citing record ids. Narration that
+cites ids absent from the evidence is discarded for a deterministic rendering
+of the same evidence; under the offline config that rendering answers
+directly, labeled in `model.narrator`. Empty evidence yields a refusal, and
+ambiguous schedule changes ("PC-23 takes another week") come back as a
+clarification keeping finish delays, added effort, target-date moves, and
+remaining-effort overrides distinct.
+
+```sh
+curl -s -X POST localhost:8787/api/chat -H "Authorization: Bearer $VIEWER" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "If PC-23 slips a week, what moves?"}'
+```
+
+The response carries `answer`, `citations`, the `evidence` payload (for the
+UI's evidence panel), and a `context` object; clients echo prior turns back
+as `conversation: [{"role", "content", "context"}]` to enable follow-ups
+("what depends on it?", "apply that change"). The contract has no web-session
+assumptions, so the deferred Slack surface can POST the same body. The model
+never writes state: the only write a chat turn can trigger is proposal
+creation (planner role, checked in the Worker and the Durable Object),
+performed from a change set parsed and validated before the model runs;
+applying stays on the approver-only proposal route.
 
 ## Tests
 
