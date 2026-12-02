@@ -1,0 +1,121 @@
+# UI decisions (shared visual foundations)
+
+**Introduced:** RC1-718, 2026-12-02. Design reference: "Program Copilot - UI
+directions.pdf" (attached to RC1-718..721). The mockup's values (story keys,
+dates, counts, the "Fleet Reliability Program" name) are **illustrative, not
+fixture requirements**: the real UI renders whatever the current fixtures and
+engine produce. These rules apply to every view; the scenario workflow
+(RC1-719), persistent Copilot panel (RC1-720), and evidence/answer formatting
+(RC1-721) build on them in their own tickets.
+
+## Palette and color roles
+
+Tokens live in `web/src/app.css` (`:root`). The palette matches the owner's
+site (hihelloreid.com): off-white paper, near-black ink, and exactly two
+accent roles.
+
+| Token | Value | Role |
+|---|---|---|
+| `--bg` | `#FAFBF6` | page background (off-white) |
+| `--panel` | `#FFFFFF` | cards and inputs |
+| `--ink` | `#0B1320` | text, filled tabs, done bars |
+| `--ink-soft` | `#5B657A` | secondary text |
+| `--line` / `--line-strong` | `#E2E1D6` / ink | hairlines / section rules |
+| `--blue` | `#0F62FE` | **"look here / act here"**: links, citations, primary actions, the dependency-only critical-path marker. Never a status. |
+| `--risk` | `#B54708` | **the only "bad" color**, reserved for risk to a date: late milestone states, past-due deltas and ticks, overcommitment, stale proposals, refusals/errors. |
+
+The mockup's board page shows "ON TRACK" in blue; its color-system page says
+blue is never a status. The system page wins: *On track* renders in ink,
+the two late states in orange, *Unknown* in soft ink. Blue and orange stay
+distinct for colorblind viewers, and no state is distinguishable by color
+alone (the words differ).
+
+Retired: the old red/green/purple chip tints. Green "good" signals became
+plain ink (good news is the absence of a risk marker, not a third color).
+
+## Status is readable without color
+
+- **Milestone states** are words: `On track` · `Late` · `Unknown` (data
+  missing, not late) · `Late, more unknown` (known work alone already misses
+  the target). Mapping from engine fields (`web/src/boardLib.ts`,
+  `milestoneState`, vitest-pinned):
+  - full forecast (complete or assumption-dependent): `slip_days > 0` → Late,
+    else On track (early is on track, shown as "Nd early");
+  - incomplete: `known_work_finish > target_date` → Late, more unknown;
+    otherwise Unknown;
+  - no target, or no slip from the engine → Unknown. **An incomplete
+    forecast never implies a complete finish date**: the forecast cell says
+    "not available" and the lower bound renders as "≥ date, from known work
+    only".
+- **Evidence completeness** is a shape plus words, one meaning each:
+  `●` complete · `◐` relies on N assumptions · `○` incomplete (reasons
+  named). A shape, not a color; hover carries the engine's reason and
+  assumption codes verbatim (`labelForCode` falls back to the raw code so a
+  new engine code is shown, never hidden).
+- **Story status** is plain text (`in progress`, `blocked`), not a colored
+  badge.
+
+## Typography, spacing, navigation
+
+- **Space Mono** everywhere (400/700), bundled via `@fontsource/space-mono`
+  so offline local dev loads no network font.
+- **Section labels**: uppercase, letter-spaced, over a 2px ink rule
+  (`.section-label`), as on the owner's site.
+- **Selected tabs and toggles**: filled ink with off-white text
+  (`.tab-active`, `.view-toggle-active`).
+- **Demo labeling**: a full-width ink bar above the header whenever
+  `demo_mode` is true, naming the seeded-user mode and its Okta replacement.
+
+## Board hierarchy (overview first)
+
+Order: program summary + provenance → Milestones → Needs attention → Epics →
+Recent activity → Technical details. Program health is readable before any
+story row.
+
+- **Provenance** is always visible: "As of {date} · revision {n} · dates
+  computed by the scheduling engine, not the AI". The summary sentence is
+  deterministic counting over the payload (`programSummary`).
+- **Needs attention** separates *Risks* (threats to a date: overcommitment,
+  forecasts past due, overdue-at-as-of) from *Data gaps* (what the engine
+  cannot know: non-done stories grouped by incomplete-forecast reason code).
+  `upstream_forecast_incomplete` is excluded from the gap list - it is the
+  downstream shadow of another listed gap. "Hits" maps affected stories onto
+  milestones via the payload's `story_keys`.
+- **Epics are collapsible.** Default: expanded when the epic contains an
+  attention story, collapsed to a one-line summary otherwise. The timeline
+  view spotlights attention and critical-path stories; the rest sit behind
+  "N more stories, no attention items". The table view (full RC1-710 detail,
+  plus a remaining-effort column with its provenance source) stays one
+  toggle away.
+- **Timeline bars** draw only engine dates (forecast start → finish). Blue
+  fill = on the **dependency-only critical path**; the caption states that
+  bars show the **capacity-constrained forecast** and that blue marks zero
+  slack *on dependencies only* - the two computations stay labeled as
+  distinct, exactly as the engine reports them. Due dates are vertical
+  ticks, orange only when the forecast lands past them. Stories without a
+  forecast show "no forecast: {reasons}" - never an invented bar.
+- **Recent activity** renders one sentence per event (`describeEvent`); the
+  mutation events an apply writes in the same transaction (same actor, same
+  timestamp as `proposal_applied`) fold under the proposal headline with the
+  raw events one disclosure away. Unknown event types render verbatim.
+- **Technical details** is a closed-by-default disclosure: as-of, revision,
+  the critical path with the engine's note and assumption codes, and
+  dependency cycles when present.
+
+## Computation boundary (what the UI may derive)
+
+The UI never recomputes or rounds an engine date, and the narration
+validator (`src/chat.py`) is untouched by UI work. Permitted derivations,
+all presentational and vitest-covered:
+
+- counting payload rows (summary line, attention counts);
+- set membership (which milestones a story hits, critical-path membership
+  changes);
+- calendar-day differences between two payload dates for display
+  ("+9d past due", `calendarDaysBetween`) - date arithmetic, not scheduling;
+- percent offsets for timeline bar placement.
+
+**Payload gaps are identified, not papered over**: the technical-details
+panel names fixture seed / data digest / schema version as absent from the
+board payload rather than computing stand-ins in the UI. If a future ticket
+wants them rendered, the API grows them first.
