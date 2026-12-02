@@ -43,25 +43,44 @@ reported finish delay had no stored counterpart, so RC1-707 adds
 persisted form of the engine's `finish_not_before` input, which the adapter
 now reads. An empty table reproduces RC1-706 behavior exactly.
 
-### Atomicity: validate-then-write in one synchronous DO call
+### Atomicity and isolation are separate guarantees, provided separately
 
 ApplyChangesWorkflow (validate -> snapshot -> apply) provides durability,
-retries, and observable staging - but the correctness guarantee lives in the
-Durable Object: `apply_finish` re-checks every precondition and only then
-writes mutations, audit events, the revision bump, and the status flip, all
-in one synchronous RPC with no awaits, so no other request interleaves.
-It is idempotent per `apply_id` (minted at approval): a Workflow retry or a
-duplicate instance replays into a recorded-result return, never a second
-application. Verified live: a mid-pipeline re-run returns `already_applied`
-and leaves state and audit untouched.
+retries, and observable staging - but the correctness guarantees live in the
+Durable Object, and they are two distinct things:
 
-Residual risk, accepted and documented: the DO's SQL writes are not rolled
-back if a write itself throws mid-sequence. We therefore keep the write set
-constraint-safe (checks first, absolute UPDATEs/INSERTs on verified rows);
-if a system-level failure still interrupts an apply, the proposal stays
-`applying`, the snapshot (step 2) holds the pre-state for recovery, and the
-precondition re-check refuses to continue blindly - exactly the failure we
-observed and fixed during the live FK incident below.
+- **Isolation**: `apply_finish` runs in one synchronous RPC with no awaits
+  and re-checks every precondition first, so no concurrent request
+  interleaves with an apply or observes one in progress.
+- **Atomicity**: a synchronous call alone does not roll back earlier SQL
+  statements when a later one throws (the live FK incident below proved it:
+  the first mutation's writes survived the second's failure). The write set
+  - mutations, their history events, the revision bump, the applied marker,
+  and the `proposal_applied` audit event - therefore shares one transaction
+  through the db adapter protocol's `transaction(fn)`: `storage.
+  transactionSync` in the DO, BEGIN/COMMIT/ROLLBACK semantics in the
+  sqlite3 test twin. A failure mid-apply leaves exactly the pre-apply
+  state. The other multi-statement write pairs (proposal creation,
+  rejection, stale marking) use the same wrapper.
+
+`apply_finish` is idempotent per `apply_id` (minted at approval): a Workflow
+retry or a duplicate instance replays into a recorded-result return, never a
+second application.
+
+Verification split: rollback-on-failure is covered by a failure-injection
+test on the sqlite twin (an exception after the first write leaves all
+state unchanged, and the retry then applies exactly once); the
+`transactionSync` seam itself - a Python callable through the FFI, commit on
+success, typed exceptions preserved - is verified live under the offline
+config (create, apply, and stale-marking paths). Rollback inside the real
+DO rests on Cloudflare's documented transactionSync contract; we do not
+re-prove the database engine. The stale/precondition re-check remains as
+detection, a second, independent layer - not a substitute for atomicity.
+
+Audit attribution: every event records the stable authenticated actor id
+(the session's `uid`: a demo user today, the Okta subject after RC1-716),
+which is deliberately not constrained to `team(id)` - reporters and
+approvers need not be members of the scheduled team.
 
 ### Sessions and roles: enforced in the Worker and again in the DO
 

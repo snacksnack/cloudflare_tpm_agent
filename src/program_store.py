@@ -1,14 +1,17 @@
 """Program state schema and queries (RC1-705).
 
 Pure Python, no Cloudflare/Workers imports. Every function takes a `db`
-adapter exposing one method:
+adapter exposing two methods:
 
     db.exec(query: str, *params) -> list[dict]   # rows as plain dicts
+    db.transaction(fn) -> fn()                   # fn's writes commit together
+                                                 # or roll back together when
+                                                 # fn raises (RC1-707)
 
-Two adapters exist: tests/test_store.py wraps stdlib sqlite3, and the
-Durable Object in src/entry.py wraps `ctx.storage.sql`. The SQL here is the
-single source of truth for both, so pytest exercises the same statements the
-DO runs.
+Two adapters exist: the tests wrap stdlib sqlite3, and the Durable Object in
+src/entry.py wraps `ctx.storage` (exec over `storage.sql`, transaction over
+`storage.transactionSync`). The SQL here is the single source of truth for
+both, so pytest exercises the same statements the DO runs.
 
 Return values are dicts/lists/scalars only (no tuples): they cross the
 Workers RPC boundary unchanged.

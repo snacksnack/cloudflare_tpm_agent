@@ -32,12 +32,28 @@ class Sqlite3Adapter:
         # The Durable Object's SQLite enforces foreign keys; stdlib
         # sqlite3 does not by default. Keep the twin honest.
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self._in_transaction = False
 
     def exec(self, query, *params):
         cursor = self.conn.execute(query, params)
         rows = [dict(row) for row in cursor.fetchall()]
-        self.conn.commit()
+        if not self._in_transaction:
+            self.conn.commit()
         return rows
+
+    def transaction(self, fn):
+        # Twin of DOSqlAdapter.transaction (storage.transactionSync): fn's
+        # writes commit together, or roll back together when fn raises.
+        self._in_transaction = True
+        try:
+            result = fn()
+            self.conn.commit()
+            return result
+        except BaseException:
+            self.conn.rollback()
+            raise
+        finally:
+            self._in_transaction = False
 
 
 VIEWER = {"id": "demo-viewer", "role": "viewer", "name": "Demo Viewer"}
@@ -554,6 +570,97 @@ def test_workflow_retries_cannot_double_apply(db):
             "estimate_days"
         ]
         == estimate
+    )
+
+
+def test_failure_mid_apply_rolls_back_everything_then_retry_applies_once(
+    db, monkeypatch
+):
+    # Atomicity, not just detection: a write failure after the first
+    # mutation must leave no partial change at all - no mutated rows, no
+    # history events, no revision bump, no status flip - and a retry of the
+    # same apply_id must then apply exactly once.
+    proposal = _propose(
+        db,
+        {
+            "target_date_changes": {"PC-27": "2027-01-15"},
+            "remaining_overrides": {"PC-21": 960},
+        },
+    )
+    begin = cc.begin_apply(db, APPROVER, proposal["id"], T1)
+    due_before = db.exec("SELECT due_date FROM stories WHERE key = 'PC-27'")[0][
+        "due_date"
+    ]
+    events_before = len(_events(db))
+
+    real_apply_mutation = cc._apply_mutation
+    calls = {"n": 0}
+
+    def flaky(db_, mutation, actor_id, now):
+        calls["n"] += 1
+        if calls["n"] == 2:  # first write already executed, then the crash
+            raise RuntimeError("injected write failure")
+        real_apply_mutation(db_, mutation, actor_id, now)
+
+    monkeypatch.setattr(cc, "_apply_mutation", flaky)
+    with pytest.raises(RuntimeError, match="injected write failure"):
+        cc.apply_finish(db, proposal["id"], begin["apply_id"], T2)
+
+    # Everything rolled back: the first mutation's writes included.
+    assert (
+        db.exec("SELECT due_date FROM stories WHERE key = 'PC-27'")[0]["due_date"]
+        == due_before
+    )
+    assert (
+        db.exec(
+            "SELECT remaining_minutes FROM remaining_reports WHERE story_key = 'PC-21'"
+        )[0]["remaining_minutes"]
+        == 240
+    )
+    assert store.get_revision(db) == 1
+    assert len(_events(db)) == events_before
+    assert cc.get_proposal(db, proposal["id"])["status"] == "applying"
+
+    # The retry (calls 3 and 4 pass) applies exactly once.
+    result = cc.apply_finish(db, proposal["id"], begin["apply_id"], T2)
+    assert result["new_revision"] == 2
+    assert calls["n"] == 4
+    assert (
+        db.exec("SELECT due_date FROM stories WHERE key = 'PC-27'")[0]["due_date"]
+        == "2027-01-15"
+    )
+    assert (
+        db.exec(
+            "SELECT remaining_minutes FROM remaining_reports WHERE story_key = 'PC-21'"
+        )[0]["remaining_minutes"]
+        == 960
+    )
+    assert store.get_revision(db) == 2
+    applied_events = _events(db, entity_key=proposal["id"], event_type="proposal_applied")
+    assert len(applied_events) == 1
+    # And a further retry is the idempotent no-op, not a second application.
+    assert cc.apply_finish(db, proposal["id"], begin["apply_id"], T2) == result
+    assert store.get_revision(db) == 2
+
+
+def test_transaction_rollback_in_test_adapter_twin(db):
+    # The sqlite3 twin honors the same contract the DO adapter maps onto
+    # storage.transactionSync: writes inside a failed transaction vanish,
+    # and the typed exception propagates unchanged.
+    class Boom(Exception):
+        pass
+
+    def write_then_fail():
+        db.exec(
+            "UPDATE stories SET due_date = '2099-01-01' WHERE key = 'PC-27'"
+        )
+        raise Boom()
+
+    with pytest.raises(Boom):
+        db.transaction(write_then_fail)
+    assert (
+        db.exec("SELECT due_date FROM stories WHERE key = 'PC-27'")[0]["due_date"]
+        != "2099-01-01"
     )
 
 

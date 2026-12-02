@@ -24,12 +24,15 @@ Model:
   longer matches (defense in depth against edits that bypassed the
   revision counter).
 - *Applying* is coordinated by ApplyChangesWorkflow (validate -> snapshot ->
-  apply). Each step is an RPC into the Durable Object; the final step
-  re-validates and applies atomically in one synchronous call
-  (validate-then-write: nothing is written until every precondition passes,
-  and the DO runs the writes without awaits so no interleaved request can
-  observe or interleave a partial apply). The apply step is idempotent per
-  apply_id, so Workflow retries and duplicate deliveries cannot double-apply.
+  apply). Each step is an RPC into the Durable Object. Two separate
+  guarantees make the final step safe: it runs in one synchronous DO call
+  with every precondition re-checked first, so no concurrent request
+  interleaves with it (isolation); and its writes - the mutations, their
+  history events, the revision bump, the applied marker, and the audit
+  event - share one db.transaction, so a failure mid-apply rolls back to
+  exactly the pre-apply state (atomicity; failure-injection tested). The
+  apply step is also idempotent per apply_id, so Workflow retries and
+  duplicate deliveries cannot double-apply.
 
 Proposal lifecycle: open -> applying -> applied, open -> rejected, and
 open/applying -> stale (apply attempt found the base revision outdated or a
@@ -533,33 +536,37 @@ def create_proposal(
         "diff": evaluation["diff"],
     }
     proposal_id = _next_id(db, "proposal", "PRP")
-    db.exec(
-        "INSERT INTO proposals (id, scenario_id, title, status, created_by,"
-        " created_at, changes, impact, base_revision, mutations)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        proposal_id,
-        scenario_id,
-        str(title).strip(),
-        OPEN,
-        actor["id"],
-        now,
-        json.dumps(normalized, sort_keys=True),
-        json.dumps(impact, sort_keys=True),
-        evaluation["state_revision"],
-        json.dumps(mutations, sort_keys=True),
-    )
-    _append_event(
-        db,
-        proposal_id,
-        "proposal_created",
-        actor["id"],
-        now,
-        new={
-            "title": str(title).strip(),
-            "base_revision": evaluation["state_revision"],
-            "mutations": len(mutations),
-        },
-    )
+
+    def _write():
+        db.exec(
+            "INSERT INTO proposals (id, scenario_id, title, status, created_by,"
+            " created_at, changes, impact, base_revision, mutations)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            proposal_id,
+            scenario_id,
+            str(title).strip(),
+            OPEN,
+            actor["id"],
+            now,
+            json.dumps(normalized, sort_keys=True),
+            json.dumps(impact, sort_keys=True),
+            evaluation["state_revision"],
+            json.dumps(mutations, sort_keys=True),
+        )
+        _append_event(
+            db,
+            proposal_id,
+            "proposal_created",
+            actor["id"],
+            now,
+            new={
+                "title": str(title).strip(),
+                "base_revision": evaluation["state_revision"],
+                "mutations": len(mutations),
+            },
+        )
+
+    db.transaction(_write)
     return get_proposal(db, proposal_id)
 
 
@@ -571,16 +578,19 @@ def reject_proposal(db, actor, proposal_id, now, note=None):
             f"proposal {proposal_id} is {row['status']}; only open proposals"
             " can be rejected"
         )
-    db.exec(
-        "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ?,"
-        " decision_note = ? WHERE id = ?",
-        REJECTED,
-        actor["id"],
-        now,
-        note,
-        proposal_id,
-    )
-    _append_event(db, proposal_id, "proposal_rejected", actor["id"], now, new=note)
+    def _write():
+        db.exec(
+            "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ?,"
+            " decision_note = ? WHERE id = ?",
+            REJECTED,
+            actor["id"],
+            now,
+            note,
+            proposal_id,
+        )
+        _append_event(db, proposal_id, "proposal_rejected", actor["id"], now, new=note)
+
+    db.transaction(_write)
     return get_proposal(db, proposal_id)
 
 
@@ -590,16 +600,19 @@ def reject_proposal(db, actor, proposal_id, now, note=None):
 
 
 def _mark_stale(db, row, actor_id, now, detail):
-    db.exec(
-        "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ?,"
-        " decision_note = ? WHERE id = ?",
-        STALE,
-        actor_id,
-        now,
-        detail,
-        row["id"],
-    )
-    _append_event(db, row["id"], "proposal_stale", actor_id, now, new=detail)
+    def _write():
+        db.exec(
+            "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ?,"
+            " decision_note = ? WHERE id = ?",
+            STALE,
+            actor_id,
+            now,
+            detail,
+            row["id"],
+        )
+        _append_event(db, row["id"], "proposal_stale", actor_id, now, new=detail)
+
+    db.transaction(_write)
 
 
 def _stale_revision(db, row, actor_id, now, current):
@@ -943,9 +956,10 @@ def _apply_mutation(db, mutation, actor_id, now):
 
 
 def apply_finish(db, proposal_id, apply_id, now):
-    """Workflow step 3: atomic validate-then-write. Every precondition is
-    re-checked first; only then are mutations, audit events, the revision
-    bump, and the status flip written, all within one synchronous call.
+    """Workflow step 3: validate, then write transactionally. Every
+    precondition is re-checked first; only then are the mutations, their
+    audit events, the revision bump, and the status flip written, inside a
+    single db.transaction - they commit together or roll back together.
     Idempotent per apply_id: a retry after success returns the recorded
     result without touching state again."""
     row = _proposal_row(db, proposal_id)
@@ -969,36 +983,46 @@ def apply_finish(db, proposal_id, apply_id, now):
         raise Conflict(detail, mismatches=mismatches, proposal_status=STALE)
 
     actor_id = row["decided_by"]
-    for mutation in mutations:
-        _apply_mutation(db, mutation, actor_id, now)
-    new_revision = program_store.bump_revision(db)
-    result = {
-        "proposal_id": proposal_id,
-        "apply_id": apply_id,
-        "applied_at": now,
-        "base_revision": row["base_revision"],
-        "new_revision": new_revision,
-        "mutations_applied": len(mutations),
-    }
-    db.exec(
-        "UPDATE proposals SET status = ?, applied_at = ?, apply_result = ?"
-        " WHERE id = ?",
-        APPLIED,
-        now,
-        json.dumps(result, sort_keys=True),
-        proposal_id,
-    )
-    _append_event(
-        db,
-        proposal_id,
-        "proposal_applied",
-        actor_id,
-        now,
-        new={
+
+    def _write():
+        # One transaction: the mutations, their history events, the revision
+        # bump, the applied marker, and the proposal_applied audit event
+        # commit together or roll back together. A failure mid-apply leaves
+        # no partial change (verified by a failure-injection test).
+        for mutation in mutations:
+            _apply_mutation(db, mutation, actor_id, now)
+        new_revision = program_store.bump_revision(db)
+        result = {
+            "proposal_id": proposal_id,
+            "apply_id": apply_id,
+            "applied_at": now,
             "base_revision": row["base_revision"],
             "new_revision": new_revision,
-            "mutations": len(mutations),
-            "stories": sorted({m.get("story_key") for m in mutations if m.get("story_key")}),
-        },
-    )
-    return result
+            "mutations_applied": len(mutations),
+        }
+        db.exec(
+            "UPDATE proposals SET status = ?, applied_at = ?, apply_result = ?"
+            " WHERE id = ?",
+            APPLIED,
+            now,
+            json.dumps(result, sort_keys=True),
+            proposal_id,
+        )
+        _append_event(
+            db,
+            proposal_id,
+            "proposal_applied",
+            actor_id,
+            now,
+            new={
+                "base_revision": row["base_revision"],
+                "new_revision": new_revision,
+                "mutations": len(mutations),
+                "stories": sorted(
+                    {m.get("story_key") for m in mutations if m.get("story_key")}
+                ),
+            },
+        )
+        return result
+
+    return db.transaction(_write)

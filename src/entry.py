@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlparse
 
 from workers import DurableObject, Response, WorkerEntrypoint, WorkflowEntrypoint
 from js import Object
-from pyodide.ffi import to_js as _to_js
+from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import auth
 import change_control
@@ -72,11 +72,35 @@ class DOSqlAdapter:
     """program_store's db protocol over the Durable Object's SQL storage.
 
     Returns rows as plain Python dicts so program_store sees exactly what the
-    sqlite3 test adapter gives it.
+    sqlite3 test adapter gives it. transaction() maps onto the storage API's
+    transactionSync: the callback's writes commit together, and an exception
+    rolls them all back (BEGIN/COMMIT statements are not available in DO SQL).
     """
 
-    def __init__(self, sql):
-        self.sql = sql
+    def __init__(self, storage):
+        self.storage = storage
+        self.sql = storage.sql
+
+    def transaction(self, fn):
+        outcome = {}
+
+        def runner():
+            try:
+                outcome["value"] = fn()
+            except BaseException as exc:
+                # Remember the typed Python exception: it crosses into JS as
+                # an opaque PythonError, which makes transactionSync roll
+                # back; re-raise the original on the way out.
+                outcome["error"] = exc
+                raise
+
+        try:
+            self.storage.transactionSync(create_once_callable(runner))
+        except Exception:
+            if "error" in outcome:
+                raise outcome["error"]
+            raise
+        return outcome["value"]
 
     def exec(self, query, *params):
         cursor = self.sql.exec(query, *params)
@@ -105,7 +129,7 @@ class ProgramStateDO(DurableObject):
 
     def __init__(self, ctx, env):
         super().__init__(ctx, env)
-        self.db = DOSqlAdapter(ctx.storage.sql)
+        self.db = DOSqlAdapter(ctx.storage)
         program_store.ensure_schema(self.db)
 
     def _actor(self, token):
