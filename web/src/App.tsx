@@ -54,6 +54,14 @@ export default function App() {
   const { user, demo_mode } = state.session;
   return (
     <div className="app">
+      {demo_mode && (
+        <div className="demo-bar" role="note">
+          <span>
+            <strong>Demo mode</strong> · signed in as a seeded user. Okta
+            sign-in (RC1-716) replaces this when it's configured.
+          </span>
+        </div>
+      )}
       <header className="app-header">
         <div className="app-title">
           <h1>Program Copilot</h1>
@@ -62,11 +70,6 @@ export default function App() {
           </span>
         </div>
         <div className="app-session">
-          {demo_mode && (
-            <span className="badge badge-demo" title="Seeded demo users, no password. Okta OIDC (RC1-716) disables demo login automatically once configured.">
-              Demo mode
-            </span>
-          )}
           <span className="app-user">
             {user.name}
             <span className={`badge badge-role badge-role-${user.role}`}>
