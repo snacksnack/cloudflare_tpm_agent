@@ -237,3 +237,15 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > One check to retain: logout or session expiration should clear the previous user's transcript, evidence inspector, and follow-up context before another user signs in. Preserving a transcript after a network error is appropriate; carrying it across identities is different.
 
 *Outcome:* The invariant held, but only structurally - `Chat` happens to unmount while the login screen shows, which destroys its state - so it is now stated and pinned. `Chat` is keyed by the signed-in user's id with a comment naming the guarantee, so chat state can never survive into another user's session even if a future layout keeps the component mounted across a session change. Three component regression tests (React Testing Library under jsdom, API module mocked) pin the boundary from the user's side: build viewer state worth leaking (a transcript turn with follow-up context and an open evidence inspector), end the session by logout in one test and by a mid-send 401 in the other, sign in as the planner, and assert the transcript and inspector are gone, the empty-transcript starters are back, and the next `POST /api/chat` carries an empty `conversation` - no echoed entities or state revision from the previous identity. A third test pins the stated contrast: a network error (status 0) keeps the same user's transcript, because that is a retry situation, not an identity boundary. Suite 15 (12 helper + 3 component); build green; second commit on PR #6.
+
+### 35. PR #6 merged
+
+> ok. i merged pr #6.
+
+*Outcome:* Post-merge cleanup: main synced, story branch deleted, CI on main verified green. RC1-709 marked Done. This entry rides along uncommitted until the next story branch's first commit, since main never takes direct commits.
+
+### 36. Start RC1-710 (new session)
+
+> Implement RC1-710 using the current PRD, Jira criteria, and existing scenario/proposal APIs. Add the program board, baseline-versus-scenario comparison, and approver review flow. Show forecast assumptions and incomplete data, handle stale proposals, and verify applied changes appear in the board and audit history. Reuse existing authentication and preserve identity-boundary state clearing. Maintain prompt history, test the full browser flow, and do not deploy.
+
+*Outcome:* (session in progress)
