@@ -10,6 +10,10 @@ dev = [
     "workers-py",
     "workers-runtime-sdk",
     "pytest>=8.0",
+    # Test-only: generates RSA keys and signs RS256 ID tokens so the pure
+    # verifier in src/oidc.py is exercised against real signatures. The
+    # Worker itself never imports it.
+    "cryptography>=43.0",
 ]
 
 [tool.pytest.ini_options]

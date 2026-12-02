@@ -57,8 +57,8 @@ export default function App() {
       {demo_mode && (
         <div className="demo-bar" role="note">
           <span>
-            <strong>Demo mode</strong> · signed in as a seeded user. Okta
-            sign-in (RC1-716) replaces this when it's configured.
+            <strong>Demo mode</strong> · signed in as a seeded user (local
+            development only). Configuring Okta sign-in disables this.
           </span>
         </div>
       )}

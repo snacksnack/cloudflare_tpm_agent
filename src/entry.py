@@ -13,6 +13,16 @@ vars). The explanation may not carry dates or numbers; without an AI
 binding the deterministic rendering answers alone. The model never writes
 state and never carries a critical fact.
 
+RC1-716: Okta OIDC as the identity source (src/oidc.py). When OKTA_ISSUER,
+OKTA_CLIENT_ID, and OKTA_CLIENT_SECRET are set, login is the
+authorization-code + PKCE flow against the tenant: /api/auth/okta/login
+redirects with state, nonce, and a PKCE challenge held in a signed
+short-lived cookie; the callback exchanges the code, validates the ID token
+against the tenant JWKS (issuer, audience, nonce, RS256 signature), maps
+Okta groups to the three roles, and issues the same signed session cookie.
+Demo login stays only when no Okta config is present AND the host is local;
+partial config or a non-local host without Okta fails closed.
+
 RC1-707: signed-session auth with seeded demo users (src/auth.py), scenario
 CRUD and what-if evaluation, proposals bound to an exact change set and
 state revision, and the apply pipeline coordinated by ApplyChangesWorkflow
@@ -33,15 +43,23 @@ Spike endpoints kept from RC1-704:
 """
 
 import hmac
+import secrets as pysecrets
 import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
-from workers import DurableObject, Response, WorkerEntrypoint, WorkflowEntrypoint
+from workers import (
+    DurableObject,
+    Response,
+    WorkerEntrypoint,
+    WorkflowEntrypoint,
+    fetch as outbound_fetch,
+)
 from js import Object
 from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import auth
+import oidc
 import board as board_model
 import change_control
 import chat
@@ -57,9 +75,18 @@ DEFAULT_LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 DEFAULT_AI_GATEWAY_ID = "program-copilot"
 
 SESSION_COOKIE = "session"
+# Carries state + nonce + PKCE verifier across the Okta redirect (RC1-716);
+# signed with SESSION_SECRET, scoped to the callback path, short-lived.
+OIDC_TXN_COOKIE = "oidc_txn"
 # The model contributes only a short explanation under the deterministic
 # facts (RC1-726), so the cap is sized for a few sentences.
 NARRATION_MAX_TOKENS = 256
+
+# JWKS cache: one Okta tenant per deployment, so a single slot keyed by the
+# JWKS URL is enough. Refreshed on expiry and once on an unknown `kid`
+# (Okta key rotation).
+_JWKS_TTL_SECONDS = 3600
+_jwks_cache = {"url": None, "fetched_at": 0.0, "jwks": None}
 
 
 def to_js(obj):
@@ -152,7 +179,10 @@ class ProgramStateDO(DurableObject):
 
     def _actor(self, token):
         secret = getattr(self.env, "SESSION_SECRET", None)
-        actor, error = auth.verify_session(secret, to_py(token), time.time())
+        kind, _ = oidc.config_state(lambda name: getattr(self.env, name, None))
+        actor, error = auth.verify_session(
+            secret, to_py(token), time.time(), demo_allowed=kind != "configured"
+        )
         if actor is None:
             raise change_control.Unauthorized(error)
         return actor
@@ -375,8 +405,29 @@ class Default(WorkerEntrypoint):
         params = parse_qs(url.query)
 
         try:
+            # Cross-site request forgery backstop for every state-changing
+            # route (RC1-716): session cookies are SameSite=Lax, and on top
+            # of that any browser-attributed cross-site mutation is refused
+            # outright. Non-browser clients (curl) send no Sec-Fetch-Site
+            # header and are unaffected; they authenticate per request.
+            if path.startswith("/api/") and request.method in (
+                "POST",
+                "PUT",
+                "DELETE",
+            ):
+                if (request.headers.get("Sec-Fetch-Site") or "") == "cross-site":
+                    return Response.json(
+                        {"error": "cross-site request refused", "code": "forbidden"},
+                        status=403,
+                    )
             if path == "/api/health":
-                return Response.json(await self._health())
+                return Response.json(await self._health(request))
+            if path == "/api/auth/mode":
+                return self._auth_mode_info(request)
+            if path == "/api/auth/okta/login":
+                return self._okta_login(request)
+            if path == "/api/auth/okta/callback":
+                return await self._okta_callback(request, params)
             if path == "/api/auth/login":
                 return await self._auth_login(request)
             if path == "/api/auth/logout":
@@ -435,10 +486,12 @@ class Default(WorkerEntrypoint):
         do_id = self.env.PROGRAM_STATE.idFromName("singleton")
         return self.env.PROGRAM_STATE.get(do_id)
 
-    async def _health(self):
+    async def _health(self, request):
+        kind, _ = self._okta_state()
         return {
             "ok": True,
             "service": "program-copilot",
+            "auth_mode": self._auth_mode(request),
             "components": {
                 "durable_object": hasattr(self.env, "PROGRAM_STATE"),
                 "workflow": hasattr(self.env, "APPLY_CHANGES"),
@@ -450,6 +503,7 @@ class Default(WorkerEntrypoint):
                 "session_secret_configured": bool(
                     getattr(self.env, "SESSION_SECRET", None)
                 ),
+                "okta_configured": kind == "configured",
             },
         }
 
@@ -463,7 +517,38 @@ class Default(WorkerEntrypoint):
         body = {k: v for k, v in result.items() if k not in ("ok", "status")}
         return Response.json(body, status=status)
 
-    # -- sessions ----------------------------------------------------------
+    # -- sessions + identity source (RC1-707 substrate, RC1-716 Okta) ------
+
+    def _env_var(self, name):
+        value = getattr(self.env, name, None)
+        return value if isinstance(value, str) else None
+
+    def _okta_state(self):
+        return oidc.config_state(self._env_var)
+
+    def _auth_mode(self, request):
+        kind, _ = self._okta_state()
+        return oidc.auth_mode(kind, urlparse(request.url).hostname)
+
+    def _demo_allowed(self):
+        kind, _ = self._okta_state()
+        return kind != "configured"
+
+    @staticmethod
+    def _secure_suffix(request):
+        return "; Secure" if urlparse(request.url).scheme == "https" else ""
+
+    def _session_cookie(self, request, token):
+        return (
+            f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax;"
+            f" Max-Age={auth.SESSION_TTL_SECONDS}{self._secure_suffix(request)}"
+        )
+
+    def _clear_cookie(self, request, name, path="/"):
+        return (
+            f"{name}=; Path={path}; HttpOnly; SameSite=Lax; Max-Age=0"
+            f"{self._secure_suffix(request)}"
+        )
 
     def _session_token(self, request):
         header = request.headers.get("Authorization") or ""
@@ -483,7 +568,9 @@ class Default(WorkerEntrypoint):
         both on every mutating RPC."""
         secret = getattr(self.env, "SESSION_SECRET", None)
         token = self._session_token(request)
-        actor, error = auth.verify_session(secret, token, time.time())
+        actor, error = auth.verify_session(
+            secret, token, time.time(), demo_allowed=self._demo_allowed()
+        )
         if actor is None:
             return None, None, Response.json(
                 {"error": error, "code": "unauthorized"}, status=401
@@ -501,12 +588,47 @@ class Default(WorkerEntrypoint):
             )
         return actor, token, None
 
+    def _auth_mode_info(self, request):
+        """Which login path is active, for the login screen. Never includes
+        configuration values - only the mode and a human-readable reason."""
+        mode = self._auth_mode(request)
+        detail = {
+            "okta": "Okta OIDC is configured; demo login is disabled.",
+            "demo": (
+                "Demo mode: seeded demo users, local development only."
+                " Configuring Okta disables it."
+            ),
+            "misconfigured": (
+                "Okta configuration is incomplete; login is disabled"
+                " (fail closed). Set all of OKTA_ISSUER, OKTA_CLIENT_ID,"
+                " OKTA_CLIENT_SECRET."
+            ),
+            "disabled": (
+                "No identity provider is configured and this is not a local"
+                " host; login is disabled (fail closed)."
+            ),
+        }[mode]
+        return Response.json({"mode": mode, "detail": detail})
+
     async def _auth_login(self, request):
-        """Demo login (clearly flagged): seeded users, no password. RC1-716
-        replaces this with Okta OIDC and disables it whenever Okta
-        configuration is present."""
+        """Demo login (clearly flagged): seeded users, no password. Active
+        only when no Okta configuration is present AND the request host is
+        local (RC1-716); everywhere else it refuses."""
         if request.method != "POST":
             return Response.json({"error": "POST required"}, status=405)
+        mode = self._auth_mode(request)
+        if mode == "okta":
+            return Response.json(
+                {
+                    "error": "demo login is disabled: Okta OIDC is configured",
+                    "code": "forbidden",
+                },
+                status=403,
+            )
+        if mode != "demo":
+            return Response.json(
+                {"error": f"login disabled: auth mode is {mode}"}, status=503
+            )
         secret = getattr(self.env, "SESSION_SECRET", None)
         if not secret:
             return Response.json(
@@ -528,12 +650,7 @@ class Default(WorkerEntrypoint):
         token = auth.sign_session(secret, user["id"], user["role"], time.time())
         return Response.json(
             {"ok": True, "demo_mode": True, "user": user, "token": token},
-            headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax;"
-                    f" Max-Age={auth.SESSION_TTL_SECONDS}"
-                )
-            },
+            headers={"Set-Cookie": self._session_cookie(request, token)},
         )
 
     def _auth_logout(self, request):
@@ -541,28 +658,203 @@ class Default(WorkerEntrypoint):
             return Response.json({"error": "POST required"}, status=405)
         return Response.json(
             {"ok": True},
-            headers={
-                "Set-Cookie": f"{SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0"
-            },
+            headers={"Set-Cookie": self._clear_cookie(request, SESSION_COOKIE)},
         )
 
     def _auth_me(self, request):
         secret = getattr(self.env, "SESSION_SECRET", None)
+        mode = self._auth_mode(request)
         actor, error = auth.verify_session(
-            secret, self._session_token(request), time.time()
+            secret,
+            self._session_token(request),
+            time.time(),
+            demo_allowed=self._demo_allowed(),
         )
         if actor is None:
             return Response.json(
                 {"error": error, "code": "unauthorized"}, status=401
             )
-        return Response.json({"ok": True, "user": actor, "demo_mode": True})
+        return Response.json(
+            {
+                "ok": True,
+                "user": actor,
+                "auth_mode": mode,
+                "demo_mode": mode == "demo",
+            }
+        )
 
-    # -- admin (bearer token; interim until RC1-716) -----------------------
+    # -- Okta OIDC login flow (RC1-716) ------------------------------------
+
+    def _login_error_redirect(self, request, code):
+        """Send the browser back to the login screen with a short error code
+        (no claim or configuration values ever ride in the URL)."""
+        return Response(
+            "",
+            status=302,
+            headers=[
+                ("Location", f"/?auth_error={code}"),
+                (
+                    "Set-Cookie",
+                    self._clear_cookie(
+                        request, OIDC_TXN_COOKIE, path="/api/auth/okta"
+                    ),
+                ),
+            ],
+        )
+
+    def _okta_login(self, request):
+        """Start the authorization-code + PKCE flow: mint state, nonce, and
+        verifier, remember them in a signed short-lived cookie, and redirect
+        to Okta."""
+        mode = self._auth_mode(request)
+        if mode != "okta":
+            return Response.json(
+                {"error": f"Okta login unavailable: auth mode is {mode}"},
+                status=503,
+            )
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        if not secret:
+            return Response.json(
+                {"error": "login disabled: SESSION_SECRET is not configured"},
+                status=503,
+            )
+        _, config = self._okta_state()
+        url = urlparse(request.url)
+        redirect_uri = f"{url.scheme}://{url.netloc}/api/auth/okta/callback"
+        state = pysecrets.token_urlsafe(24)
+        nonce = pysecrets.token_urlsafe(24)
+        verifier = pysecrets.token_urlsafe(48)
+        txn = oidc.sign_transaction(
+            secret, state, nonce, verifier, redirect_uri, time.time()
+        )
+        txn_cookie = (
+            f"{OIDC_TXN_COOKIE}={txn}; Path=/api/auth/okta; HttpOnly;"
+            f" SameSite=Lax; Max-Age={oidc.TRANSACTION_TTL_SECONDS}"
+            f"{self._secure_suffix(request)}"
+        )
+        return Response(
+            "",
+            status=302,
+            headers=[
+                (
+                    "Location",
+                    oidc.authorize_url(config, redirect_uri, state, nonce, verifier),
+                ),
+                ("Set-Cookie", txn_cookie),
+            ],
+        )
+
+    def _txn_token(self, request):
+        cookie = request.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == OIDC_TXN_COOKIE and value:
+                return value
+        return None
+
+    async def _fetch_jwks(self, config, force=False):
+        jwks_url = oidc.endpoints(config["issuer"])["jwks"]
+        now = time.time()
+        if (
+            not force
+            and _jwks_cache["url"] == jwks_url
+            and now - _jwks_cache["fetched_at"] < _JWKS_TTL_SECONDS
+            and _jwks_cache["jwks"]
+        ):
+            return _jwks_cache["jwks"]
+        response = await outbound_fetch(jwks_url)
+        if response.status != 200:
+            raise RuntimeError(f"JWKS fetch failed: HTTP {response.status}")
+        jwks = to_py(await response.json())
+        _jwks_cache.update({"url": jwks_url, "fetched_at": now, "jwks": jwks})
+        return jwks
+
+    async def _okta_callback(self, request, params):
+        """Finish the flow: validate the transaction, exchange the code
+        (client secret + PKCE verifier), validate the ID token against the
+        tenant's JWKS, map Okta groups to a role, and issue the same signed
+        session cookie the demo path uses."""
+        mode = self._auth_mode(request)
+        if mode != "okta":
+            return Response.json(
+                {"error": f"Okta login unavailable: auth mode is {mode}"},
+                status=503,
+            )
+        if params.get("error"):
+            # Okta refused (user cancelled, policy, ...). Details stay out of
+            # the redirect; the login screen shows the short code.
+            return self._login_error_redirect(request, "okta_refused")
+        secret = getattr(self.env, "SESSION_SECRET", None)
+        _, config = self._okta_state()
+        state = params.get("state", [None])[0]
+        code = params.get("code", [None])[0]
+        txn, error = oidc.verify_transaction(
+            secret, self._txn_token(request), state, time.time()
+        )
+        if error or not code:
+            return self._login_error_redirect(request, "invalid_transaction")
+        token_response = await outbound_fetch(
+            oidc.endpoints(config["issuer"])["token"],
+            method="POST",
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+            body=oidc.token_request_body(
+                config, code, txn["redirect_uri"], txn["verifier"]
+            ),
+        )
+        if token_response.status != 200:
+            return self._login_error_redirect(request, "token_exchange_failed")
+        token_body = to_py(await token_response.json()) or {}
+        id_token = token_body.get("id_token")
+        claims, error = oidc.validate_id_token(
+            id_token,
+            await self._fetch_jwks(config),
+            config["issuer"],
+            config["client_id"],
+            txn["nonce"],
+            time.time(),
+        )
+        if error == "unknown key id":  # Okta key rotation: refetch once
+            claims, error = oidc.validate_id_token(
+                id_token,
+                await self._fetch_jwks(config, force=True),
+                config["issuer"],
+                config["client_id"],
+                txn["nonce"],
+                time.time(),
+            )
+        if error:
+            return self._login_error_redirect(request, "invalid_id_token")
+        actor, error = oidc.actor_from_claims(claims, config["group_role_map"])
+        if error:
+            return self._login_error_redirect(request, "no_role_assigned")
+        session = auth.sign_session(
+            secret, actor["id"], actor["role"], time.time(), name=actor["name"]
+        )
+        return Response(
+            "",
+            status=302,
+            headers=[
+                ("Location", "/"),
+                ("Set-Cookie", self._session_cookie(request, session)),
+                (
+                    "Set-Cookie",
+                    self._clear_cookie(
+                        request, OIDC_TXN_COOKIE, path="/api/auth/okta"
+                    ),
+                ),
+            ],
+        )
+
+    # -- admin (bearer token, by design: scripts, not users) ---------------
 
     def _admin_gate(self, request):
-        """Interim protection for mutating admin routes until RC1-716 (Okta
-        OIDC sessions) lands: a shared bearer token from the environment
-        (.dev.vars locally, a Wrangler secret once deploys are authorized).
+        """Mutating admin routes (seed/reset) authenticate with a shared
+        bearer token from the environment (.dev.vars locally, a Wrangler
+        secret once deploys are authorized) - they are operated by scripts,
+        not signed-in users, so they stay outside the session model.
         Fails closed when unconfigured."""
         token = getattr(self.env, "ADMIN_TOKEN", None)
         if not token:

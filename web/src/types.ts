@@ -9,9 +9,19 @@ export interface User {
   role: Role;
 }
 
+// Which login path the server has active (RC1-716). The server decides;
+// the client only renders the matching screen.
+export type AuthMode = "okta" | "demo" | "misconfigured" | "disabled";
+
+export interface AuthModeInfo {
+  mode: AuthMode;
+  detail: string;
+}
+
 export interface SessionInfo {
   user: User;
   demo_mode: boolean;
+  auth_mode?: AuthMode;
 }
 
 export interface ClarificationOption {
