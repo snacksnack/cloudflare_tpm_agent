@@ -91,6 +91,7 @@ export default function Workspace({ user, onSessionLost }: WorkspaceProps) {
       <div className="tab-pane" hidden={tab !== "scenarios"}>
         <Scenarios
           board={board}
+          user={user}
           active={tab === "scenarios"}
           onSessionLost={onSessionLost}
           onProposalCreated={handleProposalCreated}
@@ -98,6 +99,7 @@ export default function Workspace({ user, onSessionLost }: WorkspaceProps) {
       </div>
       <div className="tab-pane" hidden={tab !== "proposals"}>
         <Proposals
+          user={user}
           active={tab === "proposals"}
           currentRevision={board?.state_revision ?? null}
           selectedId={selectedProposal}

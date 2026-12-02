@@ -625,7 +625,9 @@ a {
   letter-spacing: 0.06em;
 }
 
-.tab:hover {
+/* :not(.tab-active) keeps the hover color from out-ranking .tab-active,
+ * which would render the selected tab's label ink-on-ink while hovered. */
+.tab:not(.tab-active):hover {
   border-color: var(--ink);
   color: var(--ink);
 }
@@ -1281,12 +1283,389 @@ a {
 
 /* Scenarios ----------------------------------------------------------------- */
 
-.scenarios {
-  display: grid;
-  grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr);
-  gap: 1rem;
-  padding: 1rem 1.25rem;
+/* Guided scenario workflow (RC1-719): define → review → save/propose. */
+
+.scenario-flow {
+  max-width: 64rem;
+  padding: 1rem 1.25rem 2rem;
   overflow-y: auto;
+}
+
+.scenario-flow-head {
+  margin-bottom: 0.4rem;
+}
+
+.scenario-name {
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 700;
+  width: 100%;
+  border: none;
+  border-bottom: 2px solid var(--line-strong);
+  background: none;
+  padding: 0.3rem 0;
+}
+
+.scenario-name:focus {
+  outline: none;
+  border-bottom-color: var(--blue);
+}
+
+.scenario-flow-status {
+  margin: 0.3rem 0 0;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+}
+
+.stepper {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  padding: 0;
+  margin: 0.8rem 0 1rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+.step {
+  flex: 1 1 10rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8rem;
+  border-right: 1px solid var(--line);
+  border-bottom: 2px solid transparent;
+  color: var(--ink-soft);
+}
+
+.step:last-child {
+  border-right: none;
+}
+
+.step-current {
+  color: var(--ink);
+  border-bottom-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.step-done {
+  color: var(--ink);
+}
+
+.step-done .step-n::after {
+  content: " ✓";
+}
+
+.step-detail {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+
+.flow-section {
+  margin: 1.2rem 0;
+}
+
+.step-placeholder {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.change-card {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.6rem 0.8rem;
+  margin: 0.5rem 0;
+  max-width: 34rem;
+}
+
+.change-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.change-card-kind {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+}
+
+.change-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.3rem;
+}
+
+.change-card-key {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.change-card-title {
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.mode-toggle {
+  display: inline-flex;
+  gap: 0;
+}
+
+.change-card-field {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.change-card-hint {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+
+.add-change {
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  padding: 0.6rem 0.8rem;
+  margin: 0.6rem 0;
+  max-width: 34rem;
+}
+
+.add-change-label {
+  display: block;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  margin-bottom: 0.4rem;
+}
+
+.add-change-grid {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.review-impact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+
+.review-h {
+  margin: 0.6rem 0 0;
+  font-size: 0.85rem;
+}
+
+.assumptions-box {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.6rem 0.9rem;
+  font-size: 0.82rem;
+  align-self: stretch;
+}
+
+.assumptions-box h5 {
+  margin: 0 0 0.3rem;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.assumptions-box ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.assumption-keys {
+  color: var(--ink-soft);
+}
+
+.assumption-caveat {
+  color: var(--risk);
+}
+
+.ms-moves {
+  align-self: stretch;
+}
+
+.ms-move-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.ms-move-name {
+  font-weight: 700;
+}
+
+.ms-move-late {
+  color: var(--risk);
+}
+
+.ms-move-none {
+  color: var(--ink-soft);
+}
+
+.ms-move-target {
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+
+.cp-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+}
+
+.cp-line {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.cp-line-label {
+  width: 3.2rem;
+  color: var(--ink-soft);
+  font-size: 0.74rem;
+}
+
+.cp-chip {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.1rem 0.4rem;
+  background: var(--panel);
+}
+
+.cp-chip-enters {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.cp-chip-leaves {
+  text-decoration: line-through;
+  color: var(--ink-soft);
+}
+
+.eval-timeline {
+  align-self: stretch;
+}
+
+.eval-timeline .timeline-axis {
+  margin-left: clamp(10rem, 28%, 16rem);
+  margin-right: 3rem;
+}
+
+.eval-timeline .timeline-row {
+  grid-template-columns: clamp(10rem, 28%, 16rem) minmax(0, 1fr) 2.6rem;
+}
+
+.eval-timeline .timeline-track {
+  height: 2rem;
+}
+
+.timeline-bar-before {
+  background: var(--panel);
+  border: 1px solid var(--ink-soft);
+  top: 0.15rem;
+}
+
+.timeline-bar-after {
+  top: 1.05rem;
+}
+
+.timeline-delta {
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.legend-before {
+  background: var(--panel);
+  border: 1px solid var(--ink-soft);
+}
+
+.exact-changes {
+  align-self: stretch;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.45rem 0.9rem;
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.exact-changes summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.save-propose {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.8rem;
+  margin: 0.5rem 0;
+  max-width: 44rem;
+}
+
+.decision-card {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.7rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.decision-card h5 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.decision-card-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.decision-card-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.role-gate {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--line-strong);
+  padding-left: 0.5rem;
+}
+
+.scenario-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: 0.6rem;
 }
 
 .scenario-card {
@@ -1322,24 +1701,14 @@ a {
   font-size: 0.82rem;
 }
 
-.builder-note,
 .propose-note {
   font-size: 0.78rem;
   color: var(--ink-soft);
 }
 
-.builder-row {
-  display: flex;
-  gap: 0.4rem;
-  margin: 0.35rem 0;
-  flex-wrap: wrap;
-}
-
-.builder-row select,
-.builder-row input,
-.builder-actions input,
-.propose input,
-.review-actions input {
+.change-card input,
+.decision-card input,
+.decision-note-label input {
   font: inherit;
   padding: 0.35rem 0.5rem;
   border: 1px solid var(--line);
@@ -1369,19 +1738,6 @@ ul.pane-error {
   font-size: 0.85rem;
 }
 
-.evaluation {
-  border-top: 1px solid var(--line);
-  margin-top: 1rem;
-  padding-top: 0.6rem;
-}
-
-.propose {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  flex-wrap: wrap;
-  margin-top: 0.75rem;
-}
 
 /* Diff ---------------------------------------------------------------------- */
 
@@ -1534,15 +1890,99 @@ ul.pane-error {
   gap: 0.5rem;
   align-items: center;
   flex-wrap: wrap;
+  margin: 0.4rem 0;
+}
+
+.proposal-revline {
+  margin: 0;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+}
+
+.proposal-revline-moved {
+  color: var(--risk);
+}
+
+.proposal-stale-chip {
+  font-size: 0.74rem;
+  color: var(--risk);
+}
+
+.impact-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.6rem;
+  margin: 0.4rem 0;
+}
+
+.impact-card {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+}
+
+.impact-card-id {
+  font-weight: 700;
+}
+
+.impact-card-slip,
+.impact-card-field {
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.impact-card-slip.cell-bad {
+  color: var(--risk);
+}
+
+.decision-box {
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  padding: 0.7rem 0.9rem;
   margin: 0.8rem 0;
+  max-width: 40rem;
+}
+
+.decision-box .section-label {
+  margin-top: 0;
+}
+
+.decision-note-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  margin: 0.4rem 0;
 }
 
 /* Narrow layouts ------------------------------------------------------------ */
 
 @media (max-width: 900px) {
-  .scenarios,
   .proposals {
     grid-template-columns: 1fr;
+  }
+
+  .eval-timeline .timeline-axis {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .eval-timeline .timeline-row {
+    grid-template-columns: 1fr;
+  }
+
+  .ms-move-row {
+    grid-template-columns: 1fr;
+    gap: 0.15rem;
   }
 
   .timeline-row {

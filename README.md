@@ -70,21 +70,23 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
 2. **Simulate a slip.** Ask *"If PC-23 slips 10 working days, what moves?"*
    The engine evaluates the what-if and the answer summarizes the impact
    with citations.
-3. **Review the diff.** Open **Scenarios**, add the same change in the
-   builder (story `PC-23`, finish delay, 10 working days) and **Evaluate
-   what-if**. The baseline-vs-scenario comparison shows milestone movement,
-   stories entering or leaving the critical path, and per-story
-   calendar-day deltas; an absorbed change says so explicitly.
-4. **Propose.** Use **Save as scenario**, then **Propose this change set**.
-   The proposal records the exact change set, the resolved old → new
-   mutations, the computed impact, and the state revision it was evaluated
-   against.
+3. **Review the diff.** Open **Scenarios** and follow the guided steps:
+   under *1 · Define changes*, use **+ Report a finish delay** (story
+   `PC-23`, 10 working days — or switch to **pick a date**), then press
+   **Evaluate**. Step 2 opens with the assumptions behind the dates, then
+   milestone movement, the dependency-only critical path, before/after
+   story timelines with calendar-day deltas, and the exact field changes;
+   an absorbed change says so explicitly.
+4. **Propose.** Under *3 · Save or propose*, **Save draft** keeps the
+   scenario without touching the board; **Propose** records the exact
+   change set, the resolved old → new mutations, the computed impact, and
+   the state revision it was evaluated against.
 5. **Approve.** Log out and sign in as **Demo Approver**. In **Proposals**,
-   review the resolved mutations and stored impact, then **Approve &
-   apply** — this runs the apply Workflow (validate → snapshot → apply) to
-   its terminal state. (Try the same button as demo-planner first: the
-   server's 403 renders verbatim, because roles are never enforced
-   client-side.)
+   review the impact and exact changes, then **Approve & apply** — this
+   runs the apply Workflow (validate → snapshot → apply) to its terminal
+   state. (As demo-planner the decision buttons are disabled with the
+   reason shown; the server enforces the approver role on every request
+   regardless, so a direct API call gets the same 403.)
 6. **Verify board and history.** Open **Board**: the forecast dates have
    moved, the affected milestone state updates, and Recent activity shows
    the apply with its mutation events folded under the proposal headline.
