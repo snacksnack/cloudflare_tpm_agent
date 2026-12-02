@@ -534,6 +534,13 @@ def create_proposal(
         "as_of_date": evaluation["as_of_date"],
         "state_revision": evaluation["state_revision"],
         "diff": evaluation["diff"],
+        # Critical-path membership under both runs (RC1-710): the review UI
+        # shows which stories enter or leave the critical path, not just
+        # field changes, and the full baseline/scenario runs are not stored.
+        "critical_path": {
+            "baseline": evaluation["baseline"]["critical_path"]["critical_keys"],
+            "scenario": evaluation["scenario"]["critical_path"]["critical_keys"],
+        },
     }
     proposal_id = _next_id(db, "proposal", "PRP")
 

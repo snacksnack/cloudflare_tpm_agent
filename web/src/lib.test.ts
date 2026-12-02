@@ -116,3 +116,124 @@ describe("lastUserMessage", () => {
     expect(lastUserMessage([])).toBe("");
   });
 });
+
+// ---------------------------------------------------------------------------
+// RC1-710 helpers
+// ---------------------------------------------------------------------------
+
+import {
+  buildChangeSet,
+  criticalPathMovement,
+  describeChangeSet,
+  isStalePending,
+  labelForCode,
+  minutesAsDays,
+  type BuilderRow,
+} from "./lib";
+
+describe("criticalPathMovement", () => {
+  it("reports entered and left keys sorted", () => {
+    expect(
+      criticalPathMovement(["PC-1", "PC-2", "PC-3"], ["PC-3", "PC-9", "PC-4"]),
+    ).toEqual({ entered: ["PC-4", "PC-9"], left: ["PC-1", "PC-2"] });
+  });
+
+  it("is empty when membership is unchanged (absorbed change)", () => {
+    expect(criticalPathMovement(["PC-1"], ["PC-1"])).toEqual({
+      entered: [],
+      left: [],
+    });
+  });
+});
+
+describe("buildChangeSet", () => {
+  it("builds all four kinds, converting days to engine minutes", () => {
+    const rows: BuilderRow[] = [
+      { kind: "target_date_changes", key: "M-1", date: "2027-01-15" },
+      { kind: "finish_delays", key: "PC-23", days: 5, delayMode: "working_days" },
+      { kind: "finish_delays", key: "PC-24", date: "2027-02-01", delayMode: "not_before" },
+      { kind: "added_effort_minutes", key: "PC-27", days: 2.5 },
+      { kind: "remaining_overrides", key: "PC-16", days: 0 },
+    ];
+    expect(buildChangeSet(rows)).toEqual({
+      errors: [],
+      changes: {
+        target_date_changes: { "M-1": "2027-01-15" },
+        finish_delays: {
+          "PC-23": { working_days: 5 },
+          "PC-24": { not_before: "2027-02-01" },
+        },
+        added_effort_minutes: { "PC-27": 1200 },
+        remaining_overrides: { "PC-16": 0 },
+      },
+    });
+  });
+
+  it("rejects bad rows with named errors and returns no change set", () => {
+    const { changes, errors } = buildChangeSet([
+      { kind: "target_date_changes", key: "PC-1", date: "Jan 15" },
+      { kind: "finish_delays", key: "PC-2", days: 0.5, delayMode: "working_days" },
+      { kind: "added_effort_minutes", key: "PC-3", days: 0 },
+      { kind: "target_date_changes", key: "" },
+    ]);
+    expect(changes).toBeNull();
+    expect(errors).toHaveLength(4);
+    expect(errors[0]).toMatch(/ISO date/);
+    expect(errors[1]).toMatch(/working days/);
+    expect(errors[2]).toMatch(/added effort/);
+    expect(errors[3]).toMatch(/pick a story/);
+  });
+
+  it("rejects duplicate key within one kind and empty row lists", () => {
+    const dup = buildChangeSet([
+      { kind: "remaining_overrides", key: "PC-1", days: 1 },
+      { kind: "remaining_overrides", key: "PC-1", days: 2 },
+    ]);
+    expect(dup.changes).toBeNull();
+    expect(dup.errors[0]).toMatch(/already has/);
+    expect(buildChangeSet([]).changes).toBeNull();
+  });
+});
+
+describe("describeChangeSet", () => {
+  it("summarizes each change kind distinctly", () => {
+    expect(
+      describeChangeSet({
+        target_date_changes: { "M-1": "2027-01-15" },
+        finish_delays: {
+          "PC-23": { working_days: 1 },
+          "PC-24": { not_before: "2027-02-01" },
+        },
+        added_effort_minutes: { "PC-27": 1200 },
+        remaining_overrides: { "PC-16": 960 },
+      }),
+    ).toEqual([
+      "M-1: due/target date -> 2027-01-15",
+      "PC-23: finish delayed 1 working day",
+      "PC-24: will not finish before 2027-02-01",
+      "PC-27: +2.5d effort",
+      "PC-16: remaining effort set to 2d",
+    ]);
+  });
+});
+
+describe("isStalePending", () => {
+  it("flags only open proposals whose base revision moved", () => {
+    expect(isStalePending({ status: "open", base_revision: 1 }, 2)).toBe(true);
+    expect(isStalePending({ status: "open", base_revision: 2 }, 2)).toBe(false);
+    expect(isStalePending({ status: "applied", base_revision: 1 }, 2)).toBe(false);
+    expect(isStalePending({ status: "open", base_revision: 1 }, null)).toBe(false);
+  });
+});
+
+describe("formatting helpers", () => {
+  it("renders minutes as effort days and labels codes", () => {
+    expect(minutesAsDays(480)).toBe("1d");
+    expect(minutesAsDays(1200)).toBe("2.5d");
+    expect(minutesAsDays(null)).toBe("?");
+    expect(labelForCode("missing_remaining_effort")).toBe(
+      "remaining effort unknown",
+    );
+    expect(labelForCode("some_future_code")).toBe("some future code");
+  });
+});

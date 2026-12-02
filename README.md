@@ -73,7 +73,12 @@ the Durable Object** on every mutating call; the UI never gates alone.
 
 The SPA at http://localhost:8787 (`web/`, built into `web/dist` and served by
 Workers Static Assets with SPA fallback; `/api/*` runs worker-first) is a
-chat view over `POST /api/chat`:
+four-tab workspace - **Chat**, **Board**, **Scenarios**, **Proposals** -
+keyed by the signed-in identity, so no tab's state (transcript, board cache,
+builder rows, proposal selection) survives a logout or session expiry into
+another user's session.
+
+The chat tab is a view over `POST /api/chat`:
 
 - **Login as a seeded demo user** - the demo roster is display-only; the
   server decides every permission, and the UI just renders refusals and
@@ -97,6 +102,35 @@ chat view over `POST /api/chat`:
 `cd web && npm run dev` serves a hot-reloading copy on :5173 proxying `/api`
 to :8787; `npm test` runs the vitest unit tests for the pure helpers.
 
+The board and review tabs (RC1-710) close the change-control loop in the
+browser:
+
+- **Board** (`GET /api/board`) - epics with their stories, status, dates,
+  and dependency indicators (blocker/dependent counts, unresolved blockers
+  highlighted), each story merged with the deterministic forecast. Forecast
+  honesty carries through: incomplete forecasts say why (reason codes),
+  assumption-dependent dates name their assumptions, milestones without a
+  full forecast show the known-work finish only as a labeled lower bound,
+  and capacity warnings and the dependency-only critical path (with its
+  stated assumption) render alongside. A recent-activity feed shows the
+  audit history.
+- **Scenarios** - a builder over the four change kinds, evaluated via
+  `POST /api/whatif` or `GET /api/scenarios/{id}/evaluate`. The comparison
+  view shows milestone movement, critical-path movement (stories entering or
+  leaving), and per-story movement with calendar-day deltas - not just field
+  changes - plus engine notes, and says so explicitly when a change is
+  absorbed. An evaluated change set can be saved as a scenario or raised as
+  a proposal (server-enforced planner role).
+- **Proposals** - the review screen: requested changes, the exact resolved
+  mutations the apply will execute (absolute old -> new values), the stored
+  impact diff with critical-path membership, and the proposal's audit
+  history. Approve & apply starts the ApplyChangesWorkflow and polls to the
+  terminal state; reject takes a note. An open proposal whose `base_revision`
+  no longer matches the live state is flagged before the click, and the
+  server's stale rejection (409) is rendered verbatim with the proposal
+  flipping to `stale`. Role checks are never client-side: the buttons always
+  render, and a planner clicking apply sees the server's 403.
+
 ## API
 
 | Route | What it answers |
@@ -104,6 +138,7 @@ to :8787; `npm test` runs the vitest unit tests for the pure helpers.
 | `GET /api/health` | component reachability |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
 | `POST /api/chat` | grounded chat (RC1-708): `{"message", "conversation"?, "as_of"?}` -> answer + citations + evidence; see below |
+| `GET /api/board` | program board read model (RC1-710): epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key (`PC-1`, `PC-23`, `march-launch`, `sprint-23`, `marcus`) |
 | `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |

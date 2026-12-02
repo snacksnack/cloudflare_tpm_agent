@@ -39,6 +39,7 @@ from js import Object
 from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import auth
+import board as board_model
 import change_control
 import chat
 import program_fixtures
@@ -177,6 +178,11 @@ class ProgramStateDO(DurableObject):
 
     async def history(self, filters):
         return program_store.history(self.db, **to_py(filters))
+
+    async def board(self):
+        """Program board read model (RC1-710): epics + stories merged with
+        the deterministic forecast, milestone forecasts, critical path."""
+        return _guarded(lambda: board_model.board_view(self.db))
 
     # -- grounded chat (RC1-708) -------------------------------------------
 
@@ -389,6 +395,8 @@ class Default(WorkerEntrypoint):
                 )
             if path == "/api/history":
                 return await self._history(request, params)
+            if path == "/api/board":
+                return await self._board(request)
             if path == "/api/chat":
                 return await self._chat(request)
             if path == "/api/whatif":
@@ -650,6 +658,12 @@ class Default(WorkerEntrypoint):
             filters["limit"] = int(params["limit"][0])
         events = await self._do_stub().history(filters)
         return Response.json({"filters": filters, "events": events})
+
+    async def _board(self, request):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
+        return self._rpc_response(await self._do_stub().board())
 
     # -- scenarios + what-ifs (RC1-707) ------------------------------------
 
