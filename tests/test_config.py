@@ -30,6 +30,10 @@ def test_canonical_config_declares_all_components():
 
     assert cfg["ai"]["binding"] == "AI"
 
+    # RC1-708: model and gateway ids are configuration, not code.
+    assert cfg["vars"]["LLAMA_MODEL"].startswith("@cf/meta/llama-3.3")
+    assert cfg["vars"]["AI_GATEWAY_ID"]
+
     assert cfg["assets"]["directory"] == "web/dist"
     assert cfg["assets"]["not_found_handling"] == "single-page-application"
     assert "/api/*" in cfg["assets"]["run_worker_first"]

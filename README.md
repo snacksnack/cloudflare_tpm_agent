@@ -75,6 +75,7 @@ the Durable Object** on every mutating call; the UI never gates alone.
 |---|---|
 | `GET /api/health` | component reachability |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
+| `POST /api/chat` | grounded chat (RC1-708): `{"message", "conversation"?, "as_of"?}` -> answer + citations + evidence; see below |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key (`PC-1`, `PC-23`, `march-launch`, `sprint-23`, `marcus`) |
 | `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |
@@ -112,6 +113,51 @@ curl -s 'localhost:8787/api/history?since=2026-12-02' -H "Authorization: Bearer 
 Spike endpoints kept from RC1-704: `/api/spike/workflow?id=<id>` (poll a
 workflow instance) and `/api/spike/ai` (awaiting the authorized live check;
 structured 503 under the offline config).
+
+## Grounded chat (RC1-708)
+
+`POST /api/chat` answers the PRD's C1-C11 questions grounded in the store:
+intent routing, reference resolution (explicit keys, fuzzy text, follow-ups),
+and every date/number are deterministic code; Llama 3.3 on Workers AI, routed
+through AI Gateway (`LLAMA_MODEL` / `AI_GATEWAY_ID` vars in `wrangler.jsonc`),
+only narrates from the returned evidence, citing record ids. Citation
+validity alone is not factual grounding, so narration also passes a
+**consistency filter** against the evidence: a cited id must exist in it,
+every ISO date and standalone number stated must appear in it (no model
+arithmetic, no reformatted dates), and an incomplete or lower-bound forecast
+must be caveated; anything else is discarded for a deterministic rendering of
+the same evidence. The filter bounds which facts can be stated, not whose
+they are - it would not catch one record's valid date attributed to another
+(a pinned test documents this) - which is why the structured evidence rides
+alongside every answer for the UI's deterministic evidence panel; binding
+claims to specific record fields is the recorded next step if narration
+misattribution is ever observed. Under the
+offline config that rendering answers directly, labeled in `model.narrator`.
+Empty evidence yields a refusal; direct edit requests ("mark PC-23 done")
+are refused or redirected to the what-if/proposal flow; and ambiguous
+schedule changes ("PC-23 takes another week") come back as a clarification
+keeping finish delays, added effort, target-date moves, and remaining-effort
+overrides distinct.
+
+```sh
+curl -s -X POST localhost:8787/api/chat -H "Authorization: Bearer $VIEWER" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "If PC-23 slips a week, what moves?"}'
+```
+
+The response carries `answer`, `citations`, the `evidence` payload (for the
+UI's evidence panel), and a `context` object; clients echo prior turns back
+as `conversation: [{"role", "content", "context"}]` to enable follow-ups
+("what depends on it?", "apply that change"). The contract has no web-session
+assumptions, so the deferred Slack surface can POST the same body. The model
+never writes state: the only write a chat turn can trigger is proposal
+creation (planner role, checked in the Worker and the Durable Object),
+performed from a change set parsed and validated before the model runs;
+applying stays on the approver-only proposal route. "Apply that change"
+references the exact change set last evaluated: the echoed context is
+re-normalized server-side and must carry the state revision it was evaluated
+at - if the program has moved since, the copilot asks for a fresh what-if
+instead of proposing against changed state.
 
 ## Tests
 
