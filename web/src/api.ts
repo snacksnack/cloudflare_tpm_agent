@@ -73,3 +73,109 @@ export function fetchEntity(key: string): Promise<Record<string, unknown>> {
     `/api/entity/${encodeURIComponent(key)}`,
   );
 }
+
+// ---------------------------------------------------------------------------
+// RC1-710: board, scenarios, proposals, history
+// ---------------------------------------------------------------------------
+
+import type {
+  ApplyStart,
+  BoardData,
+  ChangeSet,
+  Evaluation,
+  HistoryEvent,
+  Proposal,
+  Scenario,
+} from "./types";
+
+export function fetchBoard(): Promise<BoardData> {
+  return request<BoardData>("/api/board");
+}
+
+export function fetchHistory(params: {
+  entity_key?: string;
+  limit?: number;
+}): Promise<{ events: HistoryEvent[] }> {
+  const search = new URLSearchParams();
+  if (params.entity_key) search.set("entity_key", params.entity_key);
+  if (params.limit) search.set("limit", String(params.limit));
+  const qs = search.toString();
+  return request<{ events: HistoryEvent[] }>(
+    `/api/history${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export function listScenarios(): Promise<Scenario[]> {
+  return request<Scenario[]>("/api/scenarios");
+}
+
+export function createScenario(
+  name: string,
+  changes: ChangeSet,
+): Promise<Scenario> {
+  return request<Scenario>("/api/scenarios", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, changes }),
+  });
+}
+
+export function deleteScenario(id: string): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(
+    `/api/scenarios/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function evaluateWhatIf(changes: ChangeSet): Promise<Evaluation> {
+  return request<Evaluation>("/api/whatif", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ changes }),
+  });
+}
+
+export function evaluateScenario(id: string): Promise<Evaluation> {
+  return request<Evaluation>(
+    `/api/scenarios/${encodeURIComponent(id)}/evaluate`,
+  );
+}
+
+export function listProposals(status?: string): Promise<Proposal[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request<Proposal[]>(`/api/proposals${qs}`);
+}
+
+export function fetchProposal(id: string): Promise<Proposal> {
+  return request<Proposal>(`/api/proposals/${encodeURIComponent(id)}`);
+}
+
+export function createProposal(body: {
+  title: string;
+  scenario_id?: string;
+  changes?: ChangeSet;
+}): Promise<Proposal> {
+  return request<Proposal>("/api/proposals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function rejectProposal(id: string, note: string): Promise<Proposal> {
+  return request<Proposal>(
+    `/api/proposals/${encodeURIComponent(id)}/reject`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note }),
+    },
+  );
+}
+
+export function applyProposal(id: string): Promise<ApplyStart> {
+  return request<ApplyStart>(
+    `/api/proposals/${encodeURIComponent(id)}/apply`,
+    { method: "POST" },
+  );
+}

@@ -16,6 +16,19 @@ const api = vi.hoisted(() => ({
   logout: vi.fn(),
   sendChat: vi.fn(),
   fetchEntity: vi.fn(),
+  // RC1-710 workspace surface.
+  fetchBoard: vi.fn(),
+  fetchHistory: vi.fn(),
+  listScenarios: vi.fn(),
+  createScenario: vi.fn(),
+  deleteScenario: vi.fn(),
+  evaluateWhatIf: vi.fn(),
+  evaluateScenario: vi.fn(),
+  listProposals: vi.fn(),
+  fetchProposal: vi.fn(),
+  createProposal: vi.fn(),
+  rejectProposal: vi.fn(),
+  applyProposal: vi.fn(),
 }));
 
 vi.mock("./api", () => {
@@ -63,6 +76,19 @@ beforeEach(() => {
   );
   api.logout.mockResolvedValue({ ok: true });
   api.fetchEntity.mockResolvedValue({ kind: "story", key: "PC-1" });
+  api.fetchBoard.mockResolvedValue({
+    as_of_date: "2026-12-01",
+    state_revision: 1,
+    epics: [],
+    milestones: [],
+    critical_path: { critical_keys: [], assumptions: [], note: "" },
+    overcommitment: [],
+    unknown_work_by_assignee: {},
+    cycles: [],
+  });
+  api.fetchHistory.mockResolvedValue({ events: [] });
+  api.listScenarios.mockResolvedValue([]);
+  api.listProposals.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -121,6 +147,32 @@ describe("identity boundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByText("Your session expired - log in again.");
     await expectFreshPlannerSession();
+  });
+
+  it("logout clears workspace state beyond chat (scenario builder, tab)", async () => {
+    render(<App />);
+    await loginAs("Demo Viewer");
+    // Build workspace state worth leaking: a scenario-builder row with a
+    // typed story key.
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+    fireEvent.click(await screen.findByRole("button", { name: "+ Add change" }));
+    fireEvent.change(screen.getByLabelText("Target for row 1"), {
+      target: { value: "PC-99" },
+    });
+    expect(api.listScenarios).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+    await screen.findByText("Logged out.");
+    await loginAs("Demo Planner");
+
+    // The workspace returns on the chat tab with no leaked builder state.
+    fireEvent.click(screen.getByRole("button", { name: "Scenarios" }));
+    await screen.findByText(/Build a change set/);
+    expect(screen.queryByLabelText("Target for row 1")).toBeNull();
+    expect(screen.queryByDisplayValue("PC-99")).toBeNull();
+    // The new session fetched its own data rather than reusing the cache.
+    expect(api.listScenarios).toHaveBeenCalledTimes(2);
+    expect(api.fetchBoard.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it("a network error keeps the transcript (not an identity boundary)", async () => {

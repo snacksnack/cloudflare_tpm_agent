@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, fetchSession, logout } from "./api";
-import Chat from "./Chat";
 import Login from "./Login";
+import Workspace from "./Workspace";
 import type { SessionInfo } from "./types";
 
 type SessionState =
@@ -78,13 +78,14 @@ export default function App() {
           </button>
         </div>
       </header>
-      {/* Keyed by identity: chat state (transcript, evidence inspector,
-          echoed follow-up context) must never survive a session boundary
-          into another user's session. Today Chat also unmounts while the
-          login screen shows; the key keeps the guarantee even if a future
-          layout renders Chat across a session change. Pinned by
+      {/* Keyed by identity: workspace state (chat transcript, evidence
+          inspector, echoed follow-up context, board cache, scenario
+          builder, proposal selection) must never survive a session boundary
+          into another user's session. Today Workspace also unmounts while
+          the login screen shows; the key keeps the guarantee even if a
+          future layout renders it across a session change. Pinned by
           App.test.tsx. */}
-      <Chat key={user.id} user={user} onSessionLost={handleSessionLost} />
+      <Workspace key={user.id} user={user} onSessionLost={handleSessionLost} />
     </div>
   );
 }
