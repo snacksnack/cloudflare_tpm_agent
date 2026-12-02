@@ -659,7 +659,7 @@ def _milestone_forecasts(milestones, items, item_results, as_of):
 def apply_scenario(inputs, scenario):
     """Run baseline and scenario forecasts and diff them.
 
-    The three change kinds stay distinct (RC1-707/708/710 preserve this):
+    The change kinds stay distinct (RC1-707/708/710 preserve this):
       - target_date_changes: {key: iso} - story due dates or milestone
         targets. Targets only: overdue/slip comparisons move, the schedule
         does not.
@@ -669,6 +669,12 @@ def apply_scenario(inputs, scenario):
         without inventing effort.
       - added_effort_minutes: {key: minutes} - additional work; increases
         remaining effort and consumes capacity.
+      - remaining_overrides: {key: minutes} - hypothetical explicit
+        remaining effort (RC1-707). Replaces the item's remaining effort in
+        the scenario only (the baseline keeps its stored value), with
+        provenance "override". Applied before added_effort_minutes, so an
+        override plus added effort means "remaining is X, plus Y more".
+        Ignored for done work, which stays at zero remaining.
 
     Ambiguous wording ("push it out a week") must be resolved into one of
     these by the chat layer before calling this function.
@@ -677,6 +683,7 @@ def apply_scenario(inputs, scenario):
     target_changes = scenario.get("target_date_changes", {})
     finish_delays = scenario.get("finish_delays", {})
     added_effort = scenario.get("added_effort_minutes", {})
+    remaining_overrides = scenario.get("remaining_overrides", {})
 
     baseline = schedule_program(inputs)
     notes = []
@@ -687,6 +694,19 @@ def apply_scenario(inputs, scenario):
         key = item["key"]
         if key in target_changes:
             item["due_date"] = target_changes[key]
+        if key in remaining_overrides:
+            if item["status"] == "done":
+                notes.append(
+                    {
+                        "code": "remaining_override_on_done",
+                        "key": key,
+                        "detail": "done work keeps zero remaining; override ignored",
+                    }
+                )
+            else:
+                item["remaining_minutes"] = remaining_overrides[key]
+                item["remaining_is_assumed"] = False
+                item["remaining_source"] = "override"
         if key in added_effort:
             if item.get("remaining_minutes") is None:
                 notes.append(

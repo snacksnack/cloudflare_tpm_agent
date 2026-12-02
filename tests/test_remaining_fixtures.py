@@ -27,12 +27,31 @@ class Sqlite3Adapter:
     def __init__(self, conn):
         self.conn = conn
         self.conn.row_factory = sqlite3.Row
+        # The Durable Object's SQLite enforces foreign keys; stdlib
+        # sqlite3 does not by default. Keep the twin honest.
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self._in_transaction = False
 
     def exec(self, query, *params):
         cursor = self.conn.execute(query, params)
         rows = [dict(row) for row in cursor.fetchall()]
-        self.conn.commit()
+        if not self._in_transaction:
+            self.conn.commit()
         return rows
+
+    def transaction(self, fn):
+        # Twin of DOSqlAdapter.transaction (storage.transactionSync): fn's
+        # writes commit together, or roll back together when fn raises.
+        self._in_transaction = True
+        try:
+            result = fn()
+            self.conn.commit()
+            return result
+        except BaseException:
+            self.conn.rollback()
+            raise
+        finally:
+            self._in_transaction = False
 
 
 @pytest.fixture(scope="module")

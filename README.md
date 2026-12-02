@@ -37,6 +37,7 @@ verified by tests). Admin routes are protected by a bearer token; create
 
 ```sh
 echo 'ADMIN_TOKEN=pick-a-local-token' > .dev.vars
+echo 'SESSION_SECRET=pick-a-local-secret' >> .dev.vars
 uv run pywrangler dev --config wrangler.offline.jsonc
 
 # In another terminal: generate locally and POST to the Worker
@@ -51,22 +52,66 @@ writes a second deterministic fixture - owner-reported remaining effort
 (`src/remaining_fixtures.py`, its own digest) - which the scheduling engine
 uses for forecasts; see `docs/scheduling.md`.
 
+## Sign in (demo users)
+
+Every API route below except `/api/health` requires a session. Demo login is
+clearly flagged and will be auto-disabled once Okta OIDC (RC1-716) is
+configured; the three seeded users map one-to-one onto the roles:
+
+```sh
+curl -s -X POST localhost:8787/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"user": "demo-planner"}'
+# demo-viewer | demo-planner | demo-approver
+```
+
+The response sets an HttpOnly `session` cookie and echoes the signed token,
+which curl can send as `Authorization: Bearer <token>`. Roles are ranked
+(approver > planner > viewer) and enforced in the Worker **and again inside
+the Durable Object** on every mutating call; the UI never gates alone.
+
 ## API
 
 | Route | What it answers |
 |---|---|
 | `GET /api/health` | component reachability |
-| `GET /api/program` | seeded counts + fixture metadata |
+| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
+| `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key (`PC-1`, `PC-23`, `march-launch`, `sprint-23`, `marcus`) |
 | `GET /api/search?q=...` | fuzzy text search over stories and epics (typo-tolerant) |
 | `GET /api/deps/{key}?direction=blockers\|dependents\|both&transitive=true\|false` | dependency traversal with depths and unresolved blockers |
 | `GET /api/history?entity_key=&event_type=&actor=&since=&until=&limit=` | audit history, newest first |
+| `POST /api/whatif` | one-off scenario evaluation: `{"changes": ...}` -> baseline, scenario, reproducible diff, stamped with `state_revision` (viewer) |
+| `GET·POST /api/scenarios`, `GET·PUT·DELETE /api/scenarios/{id}` | persisted what-if overlays (create/update/delete need planner) |
+| `GET /api/scenarios/{id}/evaluate` | evaluate a stored scenario against the current state |
+| `GET·POST /api/proposals`, `GET /api/proposals/{id}` | proposals: exact change set + computed impact, bound to a `base_revision` (create needs planner) |
+| `POST /api/proposals/{id}/apply` | approver only: starts ApplyChangesWorkflow (validate -> snapshot -> apply + audit); stale or duplicate applies get a 409 |
+| `POST /api/proposals/{id}/reject` | approver only: reject with an optional note |
 | `POST /api/admin/seed` | replace program state (bearer token; body `{"fixture": ...}` or `{"seed": N, "reference_date": "..."}`) |
 | `POST /api/admin/reset` | clear program state (bearer token) |
 
-Spike endpoints kept from RC1-704: `/api/spike/workflow` (create,
-`?id=<id>` to poll) and `/api/spike/ai` (awaiting the authorized live
-check; structured 503 under the offline config).
+Scenario change sets keep four kinds distinct (see `docs/scheduling.md`):
+`target_date_changes`, `finish_delays`, `added_effort_minutes`, and
+`remaining_overrides`. Example end-to-end flow:
+
+```sh
+# planner: evaluate, persist, propose
+curl -s -X POST localhost:8787/api/whatif -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' \
+  -d '{"changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+curl -s -X POST localhost:8787/api/scenarios -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "PC-23 slips", "changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+curl -s -X POST localhost:8787/api/proposals -H "Authorization: Bearer $PLANNER" \
+  -H 'Content-Type: application/json' -d '{"title": "Accept the slip", "scenario_id": "SCN-1"}'
+# approver: apply (a viewer or planner attempting this gets a 403)
+curl -s -X POST localhost:8787/api/proposals/PRP-1/apply -H "Authorization: Bearer $APPROVER"
+curl -s localhost:8787/api/proposals/PRP-1 -H "Authorization: Bearer $APPROVER"   # -> applied
+curl -s 'localhost:8787/api/history?since=2026-12-02' -H "Authorization: Bearer $APPROVER"
+```
+
+Spike endpoints kept from RC1-704: `/api/spike/workflow?id=<id>` (poll a
+workflow instance) and `/api/spike/ai` (awaiting the authorized live check;
+structured 503 under the offline config).
 
 ## Tests
 

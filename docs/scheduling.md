@@ -79,9 +79,17 @@ explicitly labeled lower bound.
 With the reports, Marcus is unknown-free and the PRD's flagship what-if
 ("if PC-23 slips a week, what moves?") forecasts end to end: a five-day slip
 is absorbed by his other started work (the diff shows nothing downstream
-moves, and why), while a ten-day slip pushes PC-24. RC1-707 will let
-proposals update `remaining_reports`, with each change appended to the
+moves, and why), while a ten-day slip pushes PC-24. Applied proposals
+(RC1-707) update `remaining_reports`, with each change appended to the
 history log for audit.
+
+### Owner-reported finish constraints
+
+Applied proposals can also persist a reported finish delay: the
+`finish_constraints` table (story, not_before, reported_by, reported_on) is
+the stored form of the engine's `finish_not_before` input, and the adapter
+merges it into every forecast. An empty table reproduces the pre-RC1-707
+behavior exactly.
 
 ## Resource-constrained forecast
 
@@ -103,7 +111,7 @@ history log for audit.
 
 ## Date changes and scenarios
 
-`scheduler.apply_scenario` keeps three distinct change kinds, so the
+`scheduler.apply_scenario` keeps the change kinds distinct, so the
 scenario store (RC1-707), chat (RC1-708), and review UI (RC1-710) can
 preserve the distinction:
 
@@ -112,10 +120,14 @@ preserve the distinction:
 | Target change | `target_date_changes` | Due-date/target comparisons move (overdue, slip); effort and downstream scheduling do not |
 | Reported finish delay | `finish_delays` | A finish-not-before constraint relative to the **baseline forecast**; delays downstream eligibility without inventing effort or consuming capacity |
 | Additional work | `added_effort_minutes` | Increases remaining effort and consumes capacity |
+| Remaining override | `remaining_overrides` | Hypothetical explicit remaining effort, scenario-side only (provenance `override`); applied before added effort, ignored for done work |
 
 Ambiguous wording ("push it out a week") is clarified by the chat layer,
 never guessed by the engine. The result carries baseline, scenario, and a
-field-level diff.
+field-level diff. Scenarios persist these change sets as named overlays, and
+proposals bind them - resolved to absolute old -> new mutations - to the
+exact state revision their impact was computed against (see
+`docs/adr/002-change-control.md`).
 
 ## Unknowns and forecast quality
 

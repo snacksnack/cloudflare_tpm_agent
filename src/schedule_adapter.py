@@ -90,6 +90,13 @@ def engine_inputs_from_db(db, as_of_date, remaining_overrides=None):
             "SELECT story_key, remaining_minutes FROM remaining_reports"
         )
     }
+    # Owner-reported finish constraints (RC1-707): applied proposals persist
+    # "will not finish before" facts here; they feed the engine's
+    # finish_not_before input. Empty table = no constraints (RC1-706 behavior).
+    finish_constraints = {
+        row["story_key"]: row["not_before"]
+        for row in db.exec("SELECT story_key, not_before FROM finish_constraints")
+    }
 
     story_rows = db.exec(
         "SELECT key, assignee_id, status, estimate_days, priority,"
@@ -147,7 +154,7 @@ def engine_inputs_from_db(db, as_of_date, remaining_overrides=None):
                 "completed_date": (
                     row["completed_at"][:10] if row["completed_at"] else None
                 ),
-                "finish_not_before": None,
+                "finish_not_before": finish_constraints.get(key),
             }
         )
 
