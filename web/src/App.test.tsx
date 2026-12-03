@@ -12,6 +12,7 @@ import type { ChatResponse, Role } from "./types";
 
 const api = vi.hoisted(() => ({
   fetchSession: vi.fn(),
+  fetchAuthMode: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   sendChat: vi.fn(),
@@ -71,6 +72,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   // No existing session at boot; demo login resolves by user id.
   api.fetchSession.mockRejectedValue(new ApiError(401, "unauthorized"));
+  api.fetchAuthMode.mockResolvedValue({
+    mode: "demo",
+    detail: "Demo mode: seeded demo users, local development only.",
+  });
   api.login.mockImplementation((id: string) =>
     Promise.resolve({ user: USERS[id], demo_mode: true }),
   );
@@ -355,5 +360,52 @@ describe("copilot review checks (RC1-720)", () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+});
+
+describe("login modes (RC1-716)", () => {
+  it("okta mode offers Okta sign-in and hides the demo roster", async () => {
+    api.fetchAuthMode.mockResolvedValue({
+      mode: "okta",
+      detail: "Okta OIDC is configured; demo login is disabled.",
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: /Sign in with Okta/ });
+    expect(screen.queryByRole("button", { name: /Demo Viewer/ })).toBeNull();
+    expect(screen.queryByText(/Demo mode\./)).toBeNull();
+  });
+
+  it("demo mode shows the roster with the local-only flag", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /Demo Viewer/ });
+    screen.getByText(/local development/);
+    expect(
+      screen.queryByRole("button", { name: /Sign in with Okta/ }),
+    ).toBeNull();
+  });
+
+  it("disabled mode shows the fail-closed reason and no login path", async () => {
+    api.fetchAuthMode.mockResolvedValue({
+      mode: "disabled",
+      detail: "No identity provider is configured; login is disabled.",
+    });
+    render(<App />);
+    await screen.findByText(/login is disabled/);
+    expect(screen.queryByRole("button", { name: /Demo Viewer/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Sign in with Okta/ }),
+    ).toBeNull();
+  });
+
+  it("surfaces and consumes the callback's auth_error code", async () => {
+    api.fetchAuthMode.mockResolvedValue({
+      mode: "okta",
+      detail: "Okta OIDC is configured; demo login is disabled.",
+    });
+    window.history.replaceState(null, "", "/?auth_error=no_role_assigned");
+    render(<App />);
+    await screen.findByText(/no Program Copilot role/);
+    // The code is consumed: the URL is clean, so a reload won't re-show it.
+    expect(window.location.search).toBe("");
   });
 });

@@ -4,6 +4,7 @@
 // including 401/403 bodies (PRD: no client-only permission logic).
 
 import type {
+  AuthModeInfo,
   ChatResponse,
   SessionInfo,
   WirePageContext,
@@ -48,6 +49,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function fetchSession(): Promise<SessionInfo> {
   return request<SessionInfo>("/api/auth/me");
+}
+
+export function fetchAuthMode(): Promise<AuthModeInfo> {
+  return request<AuthModeInfo>("/api/auth/mode");
 }
 
 export function login(userId: string): Promise<SessionInfo> {

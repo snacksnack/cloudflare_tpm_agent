@@ -13,7 +13,7 @@ flowchart TB
     end
 
     subgraph Worker["Python Worker (src/entry.py)"]
-        AUTH["Session auth (src/auth.py)<br/>HMAC-signed cookie, roles checked on every route"]
+        AUTH["Auth (src/auth.py + src/oidc.py)<br/>Okta OIDC (PKCE) or local-only demo login<br/>HMAC-signed session cookie, roles checked on every route"]
         ROUTES["/api/* routes"]
         ASSETS["Workers Static Assets<br/>serves web/dist, SPA fallback"]
     end
@@ -99,12 +99,22 @@ in sync.
 ## API surface
 
 All routes require a session except `/api/health`, `/api/auth/*`, and the
-bearer-token admin routes.
+bearer-token admin routes. Sessions ride in an `HttpOnly; SameSite=Lax`
+cookie (`Secure` on https) or as `Authorization: Bearer`. On top of the
+SameSite cookie, every state-changing `/api/*` request must show
+same-origin evidence (`auth.csrf_check`): a present `Origin` header must
+match this host exactly (refusing cross-site, same-site-but-cross-origin,
+and `null` senders), otherwise `Sec-Fetch-Site` must be
+`same-origin`/`none`, and a cookie-authenticated request with neither
+header is refused - bearer-token requests carry no ambient credential and
+are exempt.
 
 | Route | What it answers |
 |---|---|
-| `GET /api/health` | component reachability |
-| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management |
+| `GET /api/health` | component reachability + active auth mode |
+| `GET /api/auth/mode` | which login path is active (`okta` / `demo` / `misconfigured` / `disabled`), for the login screen |
+| `GET /api/auth/okta/login` · `/okta/callback` | Okta OIDC authorization-code + PKCE flow (RC1-716): login mints state/nonce/verifier into a signed short-lived cookie and redirects; the callback exchanges the code, validates the ID token against the tenant JWKS, maps Okta groups to a role, and sets the session cookie |
+| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management (demo login only without Okta config, on a local host) |
 | `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?, "page_context"?}` → answer + citations + evidence + context |
 | `GET /api/board` | program board read model: epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
@@ -184,4 +194,5 @@ curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVE
 - `docs/ui-decisions.md` — shared visual foundations and status vocabulary
 - `docs/adr/001-python-on-workers.md` — Python-on-Workers decision, spike evidence, outstanding live checks, per-component TypeScript fallbacks
 - `docs/adr/002-change-control.md` — scenarios, proposals, apply pipeline, roles
+- `docs/adr/003-okta-oidc.md` — Okta OIDC identity source, demo-mode switch, cookie and CSRF model
 - `docs/prompt-history.md` — development prompt history (assignment requirement)

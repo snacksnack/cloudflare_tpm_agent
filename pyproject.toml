@@ -10,6 +10,10 @@ dev = [
     "workers-py",
     "workers-runtime-sdk",
     "pytest>=8.0",
+    # Test-only: generates RSA keys, signs RS256 ID tokens, and acts as the
+    # injected signature verifier in tests (the Worker injects WebCrypto
+    # instead). The Worker itself never imports it.
+    "cryptography>=43.0",
 ]
 
 [tool.pytest.ini_options]

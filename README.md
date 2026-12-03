@@ -39,7 +39,8 @@ ADMIN_TOKEN=pick-a-local-token uv run python scripts/seed.py
 ```
 
 Open http://localhost:8787 and sign in as **Demo Planner** (see
-[Demo authentication](#demo-authentication)). The first `pywrangler dev` run
+[Authentication](#authentication) - demo login is local-only and switches
+itself off once Okta OIDC is configured). The first `pywrangler dev` run
 downloads the Pyodide toolchain; later starts are fast.
 
 `wrangler.offline.jsonc` is the canonical `wrangler.jsonc` minus the `ai`
@@ -140,10 +141,45 @@ by itself. Mocked or deterministic output is never presented as model
 output; the answer tag reads `computed · AI-explained · <model>` when the
 model contributed.
 
-## Demo authentication
+## Authentication
 
-Three seeded demo users map one-to-one onto the roles, ranked
-approver > planner > viewer:
+No route except `/api/health`, `/api/auth/*`, and the bearer-token admin
+routes is reachable without a session. Sessions are HMAC-signed (HttpOnly
+`SameSite=Lax` cookie, `Secure` on https; the token also works as
+`Authorization: Bearer` for curl), roles are enforced in the Worker **and
+again inside the Durable Object** on every mutating call, the UI renders
+the server's refusals rather than hiding buttons, and all tab state is
+keyed by identity, so nothing survives a logout into another user's
+session. On top of the SameSite cookie, state-changing requests must show
+same-origin evidence: a present `Origin` header must match this host
+exactly (which also refuses same-site-but-cross-origin senders and `null`),
+otherwise `Sec-Fetch-Site` must say `same-origin`/`none`, and a
+cookie-authenticated request with neither header is refused - scripts use
+`Authorization: Bearer`, which carries no ambient credential and is exempt.
+
+The server picks one of two identity sources (`GET /api/auth/mode`), and
+the login screen follows:
+
+**Okta OIDC (when `OKTA_ISSUER`, `OKTA_CLIENT_ID`, and
+`OKTA_CLIENT_SECRET` are set).** Authorization-code + PKCE against the
+tenant: state, nonce, and the PKCE verifier ride in a signed short-lived
+cookie across the redirect; the callback exchanges the code and validates
+the ID token against the tenant's JWKS before any claim is trusted
+(issuer, audience, nonce; the RS256 signature is checked by the runtime's
+WebCrypto - no hand-rolled cryptography). Okta groups map to the roles -
+`program-copilot-viewer` / `-planner` / `-approver` by default
+(`OKTA_GROUP_*` vars override), highest rank wins, and **no mapped group
+means no access**. The Okta `sub` is the audit identity on scenarios,
+proposals, and history. Demo login is refused while Okta is configured,
+and existing demo sessions stop verifying. Tenant-side setup (one OIDC web
+app): sign-in redirect URI `http://localhost:8787/api/auth/okta/callback`
+(plus the deployed hostname later), a groups claim filter exposing the
+three groups on the `groups` scope, and the groups assigned to users.
+
+**Demo mode (no Okta configuration, local host only).** Three seeded,
+banner-flagged users map one-to-one onto the roles, ranked
+approver > planner > viewer - the roster exists so reviewers need no
+identity provider:
 
 | User | Can do |
 |---|---|
@@ -151,15 +187,15 @@ approver > planner > viewer:
 | `demo-planner` | viewer + create/update scenarios and raise proposals |
 | `demo-approver` | planner + apply or reject proposals |
 
-Login issues an HMAC-signed session (HttpOnly cookie; the token also works
-as `Authorization: Bearer` for curl). Roles are enforced in the Worker **and
-again inside the Durable Object** on every mutating call; the UI renders the
-server's refusals rather than hiding buttons. Demo login is banner-flagged
-and will be auto-disabled once Okta OIDC (RC1-716) is configured — the demo
-roster exists so reviewers do not need an identity provider. No route except
-`/api/health`, `/api/auth/*`, and the admin routes is reachable without a
-session, and all tab state is keyed by identity, so nothing survives a
-logout into another user's session.
+Demo login works only when the request host is local (localhost,
+127.0.0.1, ::1, `*.localhost`). Anywhere else, missing or partial Okta
+configuration **fails closed**: there is no login path at all, rather than
+a silent fallback to passwordless users.
+
+Design details and the mocked-vs-live verification split:
+[`docs/adr/003-okta-oidc.md`](docs/adr/003-okta-oidc.md). The repo also
+ships `scripts/mock_okta.py`, a labeled mock IdP that exercises the full
+flow locally; it is a mechanics check, not a live-tenant verification.
 
 ## Configuration and secrets
 
@@ -169,8 +205,12 @@ Secrets are named here, never committed; local values live in `.dev.vars`
 | Name | Purpose |
 |---|---|
 | `ADMIN_TOKEN` | bearer token for `/api/admin/seed` and `/api/admin/reset`; both fail closed without it |
-| `SESSION_SECRET` | HMAC key for session tokens; auth fails closed without it |
-| (future, RC1-714/716) | Okta client secret and Datadog API key, per the PRD |
+| `SESSION_SECRET` | HMAC key for session tokens and the OIDC login transaction; auth fails closed without it |
+| `OKTA_ISSUER` | Okta issuer URL (org or custom authorization server); setting all three `OKTA_*` values switches login to Okta OIDC and disables demo mode |
+| `OKTA_CLIENT_ID` | the Okta app's client id |
+| `OKTA_CLIENT_SECRET` | the Okta app's client secret (never committed; `.dev.vars` locally, a Wrangler secret once deploys are authorized) |
+| `OKTA_GROUP_VIEWER` / `OKTA_GROUP_PLANNER` / `OKTA_GROUP_APPROVER` | optional overrides for the group names mapped to each role |
+| (future, RC1-714) | Datadog API key, per the PRD |
 
 Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
 `AI_GATEWAY_ID` in `wrangler.jsonc`.
@@ -189,8 +229,13 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
   block and the evidence panel are the authoritative view. The validator
   itself is unchanged — the explanation check runs it first and adds
   stricter rules on top.
-- **Demo login is active** because Okta OIDC (RC1-716) is not yet
-  configured; the auto-disable rule is implemented for when it is.
+- **The live Okta tenant walkthrough is outstanding.** The OIDC flow
+  (RC1-716) is fully implemented and verified end to end against a labeled
+  mock IdP plus a mocked-token pytest matrix, but the Program Copilot app
+  does not exist in the Okta tenant yet (an admin-gated account change),
+  so no login against live Okta has run. Until the tenant app is
+  configured, local dev runs in the clearly-flagged demo mode - which is
+  local-only and fails closed everywhere else.
 - **Local dev only.** Deployment, Cloudflare Access at the edge (RC1-717),
   and the Datadog synthetic are gated on explicit authorization.
 - **Every live milestone forecast is deliberately incomplete.** The seeded
