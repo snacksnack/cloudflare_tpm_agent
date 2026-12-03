@@ -916,3 +916,58 @@ Clarified the difference between the Worker-only design (as then decided) and th
 
 
 </details>
+
+### 73. Quickstart test: npm audit findings
+
+> i was testing the quickstart guide - and all the steps work perfectly for any user following it. the only issue is that npm ci ends with '6 vulnerabilities (3 moderate, 1 high, 2 critical)'. it's only in the dev environment (npm audit --omit=dev) and doesn't get to production, but it could be noticed by a meticulous reviewer. The issues are in build and test tools: vitest, vite, esbuild and their dependencies.
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* All six findings came from vitest 2, which pulled in its own older copies of vite, esbuild, tinypool and @vitest/mocker. The top-level vite was already patched. RC1-727 bumped vitest to 4.1.12, the first release past every advisory. vitest 5 was ruled out because it requires Node 22.12+ and the quickstart supports Node 20. Checked with `npm audit` (0 vulnerabilities), 115/115 frontend tests, `npm run build`, and green CI on PR #20. Side finding: jsdom 29 and vite 6 already need Node 20.19+, so the quickstart's "Node 20+" was slightly loose.
+
+</details>
+
+### 74. README Node version
+
+> sure. please update the README to say Node 20.19+ -- it can be added to the current PR.
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* The quickstart prerequisite now reads Node 20.19+, added to PR #20 as a second commit. No other doc names a Node version. CI re-ran green on the new head.
+
+</details>
+
+### 75. PR #20 merged
+
+> ok. i merged the pr
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Post-merge cleanup: main synced to the merge commit, the story branch deleted locally and on GitHub after confirming it was fully merged, and CI on main green (frontend build + pytest). Nothing to deploy: the change touched only dev dependencies and the README, and deploys are manual. The production hostname still answers with the Cloudflare Access login redirect. RC1-727 moved to Done. The main CI run warned that GitHub Actions is retiring Node 20 (checkout@v4 and setup-uv@v5 are being forced onto Node 24).
+
+</details>
+
+### 76. Deploy-on-merge ticket
+
+> That makes sense and fits with my next topic... Can you create a ticket to have Github Actions deploy to Cloudflare upon merge into master? It should be straight forward once secrets and env vars are sorted in github. Make sense?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Created RC1-728 under RC1-703, targeting `main` (the repo's default branch). Scope: a deploy job that runs on push to main only after pytest and the frontend build pass, then builds web/dist and runs `pywrangler deploy`. GitHub holds only CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; the Worker's runtime secrets stay in Cloudflare. It uses a production environment, a repo-variable switch to turn deploys off, and a concurrency group. It also bumps the Node 20 actions. The README ("deliberately no deploy job") and the PRD's deploy-authorization rule get updated, since a merge now becomes the authorization. Owner steps: create the API token and add the two repo secrets.
+
+</details>
+
+### 77. Prompt history check
+
+> Did you update the prompt history?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* It had not been updated this session; entries 73-77 were added then. Committed in a small docs PR the same day rather than waiting for RC1-728.
+
+</details>
