@@ -149,10 +149,12 @@ edge layer is RC1-717).
   end to end - redirects, cookie transaction, code exchange with PKCE,
   JWKS fetch + validation, role mapping, session issue, code replay and
   forged-state rejection. This is **not** a live-tenant check.
-- **Live Okta tenant:** outstanding until the Program Copilot app exists in
-  the tenant (an Okta admin account change, gated like all account
-  changes). The README documents the exact app settings; no code change is
-  expected - the mock speaks the same protocol shapes the tenant does.
+- **Live Okta tenant: PASSED 2026-12-02.** The owner created the Program
+  Copilot app in the Okta admin UI (an admin account change, performed by
+  the owner, gated like all account changes) and completed a real
+  end-to-end login in local dev. As predicted, no code change was needed -
+  the mock speaks the same protocol shapes the tenant does. The README
+  documents the app settings for reproducing the setup.
 
 ## Consequences
 
