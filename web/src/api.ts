@@ -63,8 +63,14 @@ export function login(userId: string): Promise<SessionInfo> {
   });
 }
 
-export function logout(): Promise<{ ok: boolean }> {
-  return request<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+// access_logout_url is present only when Cloudflare Access fronts the
+// deployed hostname (RC1-717): visiting it ends the edge session, the
+// second of the two session layers.
+export function logout(): Promise<{ ok: boolean; access_logout_url?: string }> {
+  return request<{ ok: boolean; access_logout_url?: string }>(
+    "/api/auth/logout",
+    { method: "POST" },
+  );
 }
 
 export function sendChat(

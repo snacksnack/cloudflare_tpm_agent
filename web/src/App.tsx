@@ -35,10 +35,20 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    logout().catch(() => {
-      // The cookie clear is best-effort; the client forgets the session
-      // regardless and the server rejects the old token on expiry.
-    });
+    logout()
+      .then((result) => {
+        if (result.access_logout_url) {
+          // Deployed behind Cloudflare Access there are two session
+          // layers: the Worker session (cleared by the call above) and
+          // the Access session at the edge, which only its own logout
+          // endpoint can end.
+          window.location.assign(result.access_logout_url);
+        }
+      })
+      .catch(() => {
+        // The cookie clear is best-effort; the client forgets the session
+        // regardless and the server rejects the old token on expiry.
+      });
     setNotice("Logged out.");
     setState({ phase: "anonymous" });
   }, []);

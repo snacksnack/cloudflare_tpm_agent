@@ -28,13 +28,22 @@ import remaining_fixtures  # noqa: E402
 
 
 def _post(url, token, payload):
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {token}",
+    }
+    # Deployed behind Cloudflare Access (RC1-717) the hostname only admits
+    # requests the edge authenticated; non-browser clients use an Access
+    # service token. Names only, never committed; unset = local dev.
+    client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
+    client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
+    if client_id and client_secret:
+        headers["CF-Access-Client-Id"] = client_id
+        headers["CF-Access-Client-Secret"] = client_secret
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
+        headers=headers,
         method="POST",
     )
     try:

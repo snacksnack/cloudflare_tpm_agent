@@ -36,7 +36,14 @@ def test_canonical_config_declares_all_components():
 
     assert cfg["assets"]["directory"] == "web/dist"
     assert cfg["assets"]["not_found_handling"] == "single-page-application"
-    assert "/api/*" in cfg["assets"]["run_worker_first"]
+    # RC1-717: every request executes the Worker so the Access JWT check
+    # covers the dashboard shell, not only /api/*.
+    assert cfg["assets"]["run_worker_first"] is True
+
+    # RC1-717: Cloudflare Access fronts exactly one hostname, so no
+    # alternate hostname may serve this Worker.
+    assert cfg["workers_dev"] is False
+    assert cfg["preview_urls"] is False
 
 
 def test_offline_config_is_canonical_minus_ai():

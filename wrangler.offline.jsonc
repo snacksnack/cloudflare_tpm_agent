@@ -9,6 +9,9 @@
   "main": "src/entry.py",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["python_workers", "python_workflows"],
+  // RC1-717: no workers.dev route, no preview URLs (see wrangler.jsonc).
+  "workers_dev": false,
+  "preview_urls": false,
   "durable_objects": {
     "bindings": [
       { "name": "PROGRAM_STATE", "class_name": "ProgramStateDO" }
@@ -33,7 +36,7 @@
     "directory": "web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": true
   },
   "observability": { "enabled": true }
 }

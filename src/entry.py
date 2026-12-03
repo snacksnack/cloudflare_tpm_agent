@@ -59,6 +59,7 @@ from workers import (
 from js import Object, crypto
 from pyodide.ffi import create_once_callable, to_js as _to_js
 
+import access
 import auth
 import oidc
 import board as board_model
@@ -88,6 +89,10 @@ NARRATION_MAX_TOKENS = 256
 # (Okta key rotation).
 _JWKS_TTL_SECONDS = 3600
 _jwks_cache = {"url": None, "fetched_at": 0.0, "jwks": None}
+# Same shape for the Cloudflare Access team certs (RC1-717): one Zero Trust
+# team per deployment, same TTL, same refetch-once on an unknown `kid`
+# (Access rotates its signing keys).
+_access_jwks_cache = {"url": None, "fetched_at": 0.0, "jwks": None}
 
 
 def to_js(obj):
@@ -406,6 +411,16 @@ class Default(WorkerEntrypoint):
         params = parse_qs(url.query)
 
         try:
+            # Edge layer (RC1-717): when Cloudflare Access configuration is
+            # present, every request this Worker executes must carry the
+            # Access JWT the edge injects - so a request that reaches the
+            # Worker without traversing Access (an alternate hostname, a
+            # direct origin fetch) is rejected no matter which route it
+            # asks for. Absent configuration (local dev, reviewer demo)
+            # changes nothing; partial configuration fails closed.
+            denied = await self._access_gate(request)
+            if denied:
+                return denied
             # Cross-site request forgery guard for every state-changing
             # route (RC1-716, auth.csrf_check): Origin must match this host
             # when present (also catches same-site-but-cross-origin and
@@ -495,6 +510,7 @@ class Default(WorkerEntrypoint):
 
     async def _health(self, request):
         kind, _ = self._okta_state()
+        access_kind, _ = access.config_state(self._env_var)
         return {
             "ok": True,
             "service": "program-copilot",
@@ -511,6 +527,7 @@ class Default(WorkerEntrypoint):
                     getattr(self.env, "SESSION_SECRET", None)
                 ),
                 "okta_configured": kind == "configured",
+                "access_configured": access_kind == "configured",
             },
         }
 
@@ -667,8 +684,16 @@ class Default(WorkerEntrypoint):
     def _auth_logout(self, request):
         if request.method != "POST":
             return Response.json({"error": "POST required"}, status=405)
+        # Two session layers once deployed (RC1-717): this response clears
+        # the Worker session cookie, and when Cloudflare Access fronts the
+        # hostname the body also names the Access logout path so the UI can
+        # end the edge session too.
+        body = {"ok": True}
+        kind, _ = access.config_state(self._env_var)
+        if kind == "configured":
+            body["access_logout_url"] = access.ACCESS_LOGOUT_PATH
         return Response.json(
-            {"ok": True},
+            body,
             headers={"Set-Cookie": self._clear_cookie(request, SESSION_COOKIE)},
         )
 
@@ -882,6 +907,73 @@ class Default(WorkerEntrypoint):
                 ),
             ],
         )
+
+    # -- Cloudflare Access edge layer (RC1-717) -----------------------------
+
+    async def _fetch_access_jwks(self, config, force=False):
+        certs_url = access.certs_url(config)
+        now = time.time()
+        if (
+            not force
+            and _access_jwks_cache["url"] == certs_url
+            and now - _access_jwks_cache["fetched_at"] < _JWKS_TTL_SECONDS
+            and _access_jwks_cache["jwks"]
+        ):
+            return _access_jwks_cache["jwks"]
+        response = await outbound_fetch(certs_url)
+        if response.status != 200:
+            raise RuntimeError(f"Access certs fetch failed: HTTP {response.status}")
+        jwks = to_py(await response.json())
+        _access_jwks_cache.update(
+            {"url": certs_url, "fetched_at": now, "jwks": jwks}
+        )
+        return jwks
+
+    async def _access_gate(self, request):
+        """Second half of the edge layer: Access itself only fronts the
+        protected hostname, so the Worker independently verifies the JWT
+        Access injects (`Cf-Access-Jwt-Assertion`) on every request it
+        executes - requests arriving by any path that skipped Access carry
+        no valid JWT and are refused. Returns a Response to refuse with, or
+        None to proceed. No Access configuration (local dev, reviewer demo)
+        means no check; partial configuration fails closed, mirroring the
+        Okta rule (ADR-003 / ADR-004)."""
+        kind, config = access.config_state(self._env_var)
+        if kind == "absent":
+            return None
+        if kind == "partial":
+            return Response.json(
+                {
+                    "error": (
+                        "Cloudflare Access configuration is incomplete"
+                        f" (missing {', '.join(config)}); refusing all"
+                        " requests (fail closed)"
+                    ),
+                    "code": "access_misconfigured",
+                },
+                status=503,
+            )
+        token = request.headers.get(access.ACCESS_JWT_HEADER)
+        claims, error = await access.validate_access_jwt(
+            token,
+            await self._fetch_access_jwks(config),
+            config,
+            time.time(),
+            self._webcrypto_verify,
+        )
+        if error == "unknown key id":  # Access key rotation: refetch once
+            claims, error = await access.validate_access_jwt(
+                token,
+                await self._fetch_access_jwks(config, force=True),
+                config,
+                time.time(),
+                self._webcrypto_verify,
+            )
+        if error:
+            return Response.json(
+                {"error": error, "code": "access_denied"}, status=403
+            )
+        return None
 
     # -- admin (bearer token, by design: scripts, not users) ---------------
 
