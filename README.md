@@ -136,6 +136,19 @@ logout returning the Access logout URL, partial-config fail-closed, and
 local dev unaffected with Access unconfigured. This is a mechanics check,
 not a live Zero Trust verification.
 
+**Observability verified (2026-12-03, RC1-714), split mocked vs live:**
+the span payload builder, cost estimate, and redaction allowlist are
+pytest-covered (mocked); the emission mechanics ran live-locally against a
+labeled mock intake (`scripts/mock_dd_intake.py`) with real Workers AI
+calls - exact allowlisted payloads for a narrated turn, a live inference
+failure, and a controlled validator rejection, plus chat turns fully
+intact through an intake 500, an unreachable intake, and a missing
+`DD_API_KEY`; and the live check against real Datadog indexed the spans
+under `ml_app:program-copilot` with token metrics matching the turns'
+usage responses exactly (evidence in ADR-005). The deployed Worker emits
+nothing until the `DD_API_KEY` Wrangler secret is set (deploy-gated);
+dashboards/monitors/SLOs are RC1-715.
+
 **Outstanding:** none for RC1-717 — the edge half went live on
 2026-12-03 (account configuration applied through the Cloudflare
 dashboard; `scripts/setup_access.py` remains the declarative record, and
@@ -231,6 +244,26 @@ change. Design, verification split, and the labeled mock
 (`scripts/mock_access.py`):
 [`docs/adr/004-cloudflare-access.md`](docs/adr/004-cloudflare-access.md).
 
+## Observability
+
+`GET /api/health` runs two live checks - a Durable Object stats RPC and a
+root-asset fetch (the UI-served check) - and reports the AI binding with
+its configured model + gateway identity, plus configured-or-not booleans
+for telemetry, Okta, and Access (names only, never values).
+
+When `DD_API_KEY` is set, each Workers AI call also posts one Datadog LLM
+Observability trace (workflow root + llm child) under
+`ml_app:program-copilot` from `ctx.waitUntil`, after the response has gone
+out: model and gateway identity, latency, token in/out and estimated cost
+from the usage response, the outcome (`narrated`, or which deterministic
+fallback), and a `request_id` that also rides in the chat response's
+`model` metadata for correlation. The payload is metadata-only by
+construction - an allowlist (`src/telemetry.py`) with no field that could
+carry prompt content, credentials, cookies, or exception text - and
+telemetry failures never fail a chat turn. Deterministic-only turns emit
+nothing. Dashboards, monitors, SLOs, and synthetics are RC1-715 (central
+platform repo), not this repo. Decisions and evidence: ADR-005.
+
 ## Configuration and secrets
 
 Secrets are named here, never committed; local values live in `.dev.vars`
@@ -248,10 +281,13 @@ Secrets are named here, never committed; local values live in `.dev.vars`
 | `CF_ACCESS_AUD` | the Access application's audience tag (printed by `scripts/setup_access.py`) |
 | `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Access service-token credentials for non-browser clients against the deployed host (read by `scripts/seed.py`); not needed locally |
 | `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` / `ACCESS_OKTA_CLIENT_ID` / `ACCESS_OKTA_CLIENT_SECRET` / `OKTA_ORG_URL` | inputs to `scripts/setup_access.py` (the Okta app for Access is a second OIDC app, not the Worker's); used only when the gated `--apply` run is authorized |
-| (future, RC1-714) | Datadog API key, per the PRD |
+| `DD_API_KEY` | Datadog API key for LLM Observability emission (RC1-714); telemetry is off entirely without it. `.dev.vars` locally, a Wrangler secret only with deploy authorization |
 
-Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
-`AI_GATEWAY_ID` in `wrangler.jsonc`.
+Non-secret configuration is wrangler `vars`: `LLAMA_MODEL`,
+`AI_GATEWAY_ID`, `DD_SITE`, and `DD_ENV` in `wrangler.jsonc` (`.dev.vars`
+overrides `DD_ENV` to `dev` locally so local runs never land in prod
+monitors; `DD_INTAKE_URL` exists only as a test seam for
+`scripts/mock_dd_intake.py`, a labeled mock intake).
 
 ## Known limitations
 

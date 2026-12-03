@@ -34,6 +34,12 @@ def test_canonical_config_declares_all_components():
     assert cfg["vars"]["LLAMA_MODEL"].startswith("@cf/meta/llama-3.3")
     assert cfg["vars"]["AI_GATEWAY_ID"]
 
+    # RC1-714: Datadog site + env tag are configuration; the API key is a
+    # secret and must never appear in a committed config file.
+    assert cfg["vars"]["DD_SITE"]
+    assert cfg["vars"]["DD_ENV"] in ("prod", "dev", "ci")
+    assert "DD_API_KEY" not in cfg["vars"]
+
     assert cfg["assets"]["directory"] == "web/dist"
     assert cfg["assets"]["not_found_handling"] == "single-page-application"
     # RC1-717: every request executes the Worker so the Access JWT check

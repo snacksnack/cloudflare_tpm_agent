@@ -130,7 +130,7 @@ are exempt.
 
 | Route | What it answers |
 |---|---|
-| `GET /api/health` | component reachability + active auth mode |
+| `GET /api/health` | live component health (RC1-714): Durable Object reachability via a stats RPC, UI served via a root-asset fetch, AI binding presence with the configured model + gateway identity, telemetry/Okta/Access configured flags (names only, never values), active auth mode; `ok` is the two live checks together |
 | `GET /api/auth/mode` | which login path is active (`okta` / `demo` / `misconfigured` / `disabled`), for the login screen |
 | `GET /api/auth/okta/login` · `/okta/callback` | Okta OIDC authorization-code + PKCE flow (RC1-716): login mints state/nonce/verifier into a signed short-lived cookie and redirects; the callback exchanges the code, validates the ID token against the tenant JWKS, maps Okta groups to a role, and sets the session cookie |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management (demo login only without Okta config, on a local host); logout clears the Worker session and, when Access is configured, returns `access_logout_url` so the UI ends the edge session too |
@@ -178,6 +178,40 @@ copilot asks for a fresh what-if instead of proposing against changed state.
 Direct edit requests ("mark PC-23 done") are refused or redirected into the
 what-if/proposal flow. Empty evidence yields a refusal, not a guess.
 
+Every response's `model` object carries a `request_id` (RC1-714): the same
+opaque id is a tag on the turn's LLM Observability trace, so a visible
+answer and its telemetry correlate in both directions.
+
+## Observability (RC1-714)
+
+After each Workers AI call - and only then; deterministic-only turns emit
+nothing - the Worker builds one LLM Observability trace (a `workflow` root
+for the chat turn, one `llm` child for the narration call) and posts it to
+the Datadog intake from `ctx.waitUntil`, after the response has gone out,
+under `ml_app:program-copilot`. The payload is **metadata-only by
+construction** (`src/telemetry.py`, pure, pytest-covered): opaque ids,
+enums from fixed sets, span timings, token counts from the Workers AI
+usage response, and an estimated cost derived from the published unit
+prices. The builder has no parameter that could carry the user's message,
+the evidence, the prompt, the model's text, a cookie, or an exception
+message, and `validate()` refuses any payload holding a key, tag, or
+value outside the allowlist - nothing is sent that has not passed it.
+
+Outcomes are a three-value enum on the trace: `narrated`,
+`fallback_ai_error` (the call raised; the deterministic facts answered
+alone), and `fallback_validator_rejected` (the call succeeded - tokens
+were billed, so usage still rides - but the explanation was dropped).
+Trace-level tags always include `version:` (the intake silently drops a
+root span's metrics without it) and carry the run-level results, because
+span search does not reliably surface a root span's own tags.
+
+Telemetry is decoration, never load-bearing: without `DD_API_KEY` nothing
+is posted, the emission call is wrapped so no failure can fail the chat
+turn, and an intake 500 or an unreachable intake leaves only a log line
+naming the status or exception type. Dashboards, monitors, SLOs,
+synthetics, and scorecard wiring live in the central platform repo
+(RC1-715), not here. Decisions and verification split: ADR-005.
+
 ## End-to-end flow by curl
 
 The README's walkthrough uses the UI; the same loop is scriptable. Login
@@ -215,4 +249,5 @@ curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVE
 - `docs/adr/002-change-control.md` — scenarios, proposals, apply pipeline, roles
 - `docs/adr/003-okta-oidc.md` — Okta OIDC identity source, demo-mode switch, cookie and CSRF model
 - `docs/adr/004-cloudflare-access.md` — Cloudflare Access edge layer, in-Worker Access JWT check, bypass hardening, configuration as code
+- `docs/adr/005-observability-emission.md` — health endpoint, metadata-only LLM Observability emission, failure isolation, verification split
 - `docs/prompt-history.md` — development prompt history (assignment requirement)
