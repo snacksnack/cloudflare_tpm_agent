@@ -25,7 +25,7 @@ Details and a system diagram: [`docs/architecture.md`](docs/architecture.md).
 
 ## Quickstart (~5 minutes, no Cloudflare account needed)
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) 0.13.4+ and Node 20+.
+Prerequisites: [uv](https://docs.astral.sh/uv/) 0.13.4+ and Node 20.19+.
 
 ```sh
 git clone https://github.com/snacksnack/cloudflare_tpm_agent.git
