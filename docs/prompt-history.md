@@ -971,3 +971,69 @@ Clarified the difference between the Worker-only design (as then decided) and th
 *Outcome:* It had not been updated this session; entries 73-77 were added then. Committed in a small docs PR the same day rather than waiting for RC1-728.
 
 </details>
+
+### 78. Pre-submission review request
+
+> did you take a look at my project i will submit?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Only the README's opening and the repo's visibility had been checked. A five-step reviewer-eye pass was proposed: clean-clone quickstart, docs read, prompt-history check, secret scan, live-site check.
+
+</details>
+
+### 79. Clean-clone quickstart
+
+> can you do step1?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Fresh clone of the public repo at fc01c80, README followed verbatim: frontend build, `.dev.vars`, offline dev server, seed, demo login, and the first walkthrough question all worked with no Cloudflare or Okta credentials. The one visible issue was the dev-only npm audit summary (fixed separately, entry 73).
+
+</details>
+
+### 80. npm fix confirmed
+
+> i fixed the npm issues.
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Re-verified on a fresh pull of main (d4a6126): `npm ci` reports 0 vulnerabilities, the build passes, 115 frontend tests pass.
+
+</details>
+
+### 81. Docs read as a reviewer
+
+> yes, do step 2
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* README, architecture.md and all five ADRs read in full; every internal link and anchor resolves; 386 backend tests pass from the clean clone; the architecture.md curl loop ran end to end (planner apply refused 403, approver apply reached `applied`, history recorded). Found: ADR-001, the ADR-004 status line, ADR-005 and architecture.md still called the production deploy outstanding or gated, contradicting the README; the README docs list omitted ADRs 003-005; architecture.md's SLO wording disagreed with the README.
+
+</details>
+
+### 82. Which findings warrant changes
+
+> does any of that warrant changes?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* The deploy-status contradictions were worth fixing (status accuracy is what the role reviews), with the one-line docs fixes riding along. Stripping Jira ids and normalizing dashes were judged churn and left alone.
+
+</details>
+
+### 83. Docs deploy-status fix
+
+> ok. can you make edits to items 1 - 4 and 5 - 7?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* RC1-729, docs only. Each stale "outstanding"/"gated" passage now states the recorded production evidence and nothing more: deploy, Durable Object state, Access, Okta, health, and production chat traces are verified; an apply Workflow run on the deployed host is not recorded, so ADR-001 says so. README docs list names all five ADRs, the prompt-history link opens the reviewer guide, and architecture.md's SLO sentence matches the README.
+
+</details>
