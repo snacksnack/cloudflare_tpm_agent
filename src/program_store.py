@@ -141,6 +141,17 @@ SCHEMA_STATEMENTS = [
     "  apply_result TEXT,"
     "  applied_at TEXT,"
     "  decision_note TEXT)",
+    # Idempotency keys for proposal creation (RC1-730): a retried request
+    # with the same (key, actor) and payload hash returns the recorded
+    # proposal; a different payload under the same key is a 409. Reset with
+    # the rest of the data: a key must never point at a proposal from a
+    # previous seed.
+    "CREATE TABLE IF NOT EXISTS proposal_idempotency ("
+    "  key TEXT NOT NULL,"
+    "  actor_id TEXT NOT NULL,"
+    "  request_hash TEXT NOT NULL,"
+    "  proposal_id TEXT NOT NULL REFERENCES proposals(id),"
+    "  PRIMARY KEY (key, actor_id))",
 ]
 
 # Columns added to pre-RC1-707 databases. CREATE TABLE IF NOT EXISTS never
@@ -164,6 +175,7 @@ COLUMN_MIGRATIONS = {
 }
 
 DATA_TABLES = [
+    "proposal_idempotency",
     "proposals",
     "scenarios",
     "history_events",

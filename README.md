@@ -173,6 +173,28 @@ The local reviewer path remains independent of those accounts: under the
 offline configuration, answers use labeled deterministic rendering and
 sign-in uses the clearly flagged local demo users.
 
+**Abuse limits verified (2026-12-03, RC1-730), split local vs live:** the
+counters, reservation atomicity, lease expiry, idempotency, and bounds are
+pytest-covered on the sqlite3 twin of the Durable Object's SQL (interleaved
+reservations stand in for concurrent requests, which is exactly the DO's
+serialized execution model). Against the offline dev server, curl and the
+browser verified: the chat 429 with `Retry-After` and a friendly message
+plus recovery after the window, the poem refusal, 413 on oversized bodies
+with and without `Content-Length`, controlled 400s for malformed JSON and
+out-of-range dates/efforts/spans, idempotency replay and the 409 on
+conflicting key reuse, the creation-budget 429, and the spike routes
+refusing without a session locally and returning 404 under a non-local
+`Host`. Against the canonical config with real Workers AI (local dev,
+same authorized account as RC1-726): a narrated turn through the
+reservation path, the labeled deterministic answer once the daily
+allowance was exhausted (no model call), a live 429 when two AI-eligible
+requests ran in parallel under the 1-per-user concurrency cap, and a
+sequential turn succeeding right after - proving the slot was released.
+Evidence in [`docs/adr/006-abuse-limits.md`](docs/adr/006-abuse-limits.md).
+The deployed Worker still runs pre-RC1-730 code until the next authorized
+deploy, so production enforcement is implemented and locally verified, not
+yet live-verified.
+
 **Deterministic facts, model explanation.** Every critical fact in a chat
 answer — dates, estimates, statuses, counts — is rendered
 deterministically from the computed evidence; the model only adds a short
@@ -260,6 +282,95 @@ change. Design, verification split, and the labeled mock
 (`scripts/mock_access.py`):
 [`docs/adr/004-cloudflare-access.md`](docs/adr/004-cloudflare-access.md).
 
+## Abuse and resource limits
+
+Access and Okta decide *who* can use the app; these limits (RC1-730) bound
+what any authorized caller can spend. Every control is enforced
+server-side, keyed to the verified session identity, with all counters in
+the Durable Object - the one place every browser tab, Worker instance, and
+surface converges - so opening more tabs or scripting the API does not
+widen any limit. Defaults below; each is configurable via the environment
+variable of the same name (set as a wrangler var or in `.dev.vars`).
+
+| Control | Default | Variables |
+|---|---|---|
+| Chat requests per user | 10/minute, burst 3 | `LIMIT_CHAT_PER_MINUTE`, `LIMIT_CHAT_BURST` |
+| Concurrent inference calls | 1 per user, 3 globally | `LIMIT_INFERENCE_CONCURRENT_PER_USER`, `LIMIT_INFERENCE_CONCURRENT_GLOBAL` |
+| Inference attempts per day | 100 per user, 300 globally | `LIMIT_INFERENCE_DAILY_PER_USER`, `LIMIT_INFERENCE_DAILY_GLOBAL` |
+| Scenario + proposal creations (combined) | 5/minute and 50/day per user | `LIMIT_CREATE_PER_MINUTE`, `LIMIT_CREATE_DAILY` |
+| Request body size | 65536 bytes | `LIMIT_MAX_BODY_BYTES` |
+| Inference slot lease | 120 seconds | `LIMIT_INFERENCE_SLOT_TTL_SECONDS` |
+
+Exact semantics:
+
+- **Chat rate.** A token bucket per user: capacity is the burst allowance,
+  refilled at the per-minute rate. *Every* chat request that reaches the
+  Durable Object counts - answered, refused, clarified, or invalid alike.
+  Over the limit, the request gets **429 with a `Retry-After` header** and
+  a plain-language message; nothing is queued and the message is not
+  answered.
+- **Inference allowances.** Before any model call, the Worker reserves one
+  inference attempt in a single atomic Durable Object operation: per-user
+  daily, global daily, per-user concurrency, global concurrency, in that
+  order. Daily allowances count **reserved attempts** (an AI error or a
+  validator rejection still counts; a request denied before reservation
+  does not), reset at **midnight UTC**, and are a *call-count* allowance,
+  not a dollar-spend cap. When a daily allowance is exhausted, chat
+  answers still arrive - the deterministic rendering, clearly labeled in
+  `model.fallback_reason`, with no model call. A concurrency denial is a
+  429 with `Retry-After`. Concurrency slots are leases: they are released
+  when the call finishes (success, AI failure, and validator rejection
+  alike), and a slot whose holder vanished expires after
+  `LIMIT_INFERENCE_SLOT_TTL_SECONDS`, so failures cannot strand capacity.
+  `/api/spike/ai` (local-only) draws on the same allowances.
+- **Creation budget.** One combined per-user budget covers scenario
+  *and* proposal creation, on both the REST routes and the chat path, so
+  bypassing chat does not evade it. It is consumed just before a row is
+  written: validation failures and idempotent replays are free. Over
+  budget is a 429 with `Retry-After`.
+- **Payload bounds.** Request bodies are read with a hard byte bound
+  *before* JSON parsing - the stream is abandoned at the cap, so a missing
+  or lying `Content-Length` changes nothing. Oversized bodies get **413**;
+  undecodable or non-object JSON a controlled **400**. The existing
+  2,000-character message cap stays, and the echoed conversation has shape
+  caps (at most 100 raw turns, 8,000 characters per turn, 50 context
+  entity keys of at most 64 characters).
+- **Date and effort bounds.** Every `as_of`, target date, and not-before
+  date must fall in **2000-01-01 … 2100-12-31**; effort values are capped
+  at 1,300 working days (624,000 minutes) per story; and the scheduler
+  refuses to walk a calendar span over **3,660 days** between `as_of` and
+  the capacity horizon. All are controlled 400s, validated before any loop
+  runs, on chat and direct what-if/scenario/proposal paths alike. The
+  documented demos sit comfortably inside all bounds.
+- **Proposal idempotency.** `POST /api/proposals` accepts an optional
+  `idempotency_key` (per actor, ≤128 chars): a retry with the same key and
+  payload returns the original proposal (marked `idempotent_replay`); the
+  same key with a different payload is a **409**, never a silent reuse.
+  Without a key, an identical resubmission - same actor, title, normalized
+  change set, and state revision, while the original is still open - also
+  returns the original instead of a twin, which covers retried chat
+  proposals too.
+- **Unsupported requests.** Clearly off-domain asks (creative writing,
+  code, translations, and the like) are refused deterministically by
+  keyword routing - no extra LLM classifier - *before* reference
+  resolution, so "write a poem about PC-23" never becomes model-eligible
+  just because PC-23 exists. The refusal carries no citations, and a turn
+  without citations never calls the model. The keyword list is
+  deliberately conservative; whatever it misses is still bounded by the
+  rate and inference limits above.
+- **Production diagnostics.** Both `/api/spike/*` routes exist **only on
+  local hostnames** (the explicit local diagnostic mode); on any deployed
+  hostname they 404 like any unknown API path. Locally they require a
+  session.
+
+Throttle, quota, and fallback outcomes are recorded as metadata only -
+response codes, `model.fallback_reason`, and log lines naming the limit
+and reason enum; never prompts, credentials, or message content. The LLM
+Observability traces (below) are emitted for actual model calls only.
+Access, Okta, CSRF, role checks, revision binding, transactional apply,
+and identity isolation are unchanged underneath all of this. Decisions and
+verification split: [`docs/adr/006-abuse-limits.md`](docs/adr/006-abuse-limits.md).
+
 ## Observability
 
 `GET /api/health` runs two live checks - a Durable Object stats RPC and a
@@ -318,7 +429,10 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL`,
 `AI_GATEWAY_ID`, `DD_SITE`, and `DD_ENV` in `wrangler.jsonc` (`.dev.vars`
 overrides `DD_ENV` to `dev` locally so local runs never land in prod
 monitors; `DD_INTAKE_URL` exists only as a test seam for
-`scripts/mock_dd_intake.py`, a labeled mock intake).
+`scripts/mock_dd_intake.py`, a labeled mock intake). The abuse-limit
+`LIMIT_*` variables (see [Abuse and resource limits](#abuse-and-resource-limits))
+are also non-secret: their defaults live in code (`src/limits.py`) and any
+of them can be overridden the same way.
 
 ## Known limitations
 
@@ -340,6 +454,18 @@ monitors; `DD_INTAKE_URL` exists only as a test seam for
   the "On track" / complete-forecast states are reachable in component
   tests but not in the seeded program. This is by design, not a gap the UI
   papers over.
+- **The unsupported-request filter is a keyword list, not a classifier.**
+  Off-domain phrasings it does not recognize can still route to a read
+  intent and become model-eligible; the rate and inference limits remain
+  authoritative for whatever slips through (RC1-730, by design: no
+  additional LLM classifier).
+- **What-if evaluation is bounded, not rate-limited.** `POST /api/whatif`
+  is capped by the date/effort/span bounds (and chat-driven what-ifs by
+  the chat rate), but carries no per-user request budget of its own; it
+  runs the deterministic engine only and never touches the model.
+- **Daily inference allowances count calls, not dollars.** They bound
+  spend indirectly; the Datadog spend monitor (RC1-715) watches actual
+  estimated cost.
 - **Slack surface and real Jira sync are deferred** post-submission; the
   chat API and fixture generator were shaped so both bolt on.
 
@@ -359,5 +485,5 @@ There is deliberately no deploy job.
 - [`docs/prd.md`](docs/prd.md) — product requirements (capabilities C1–C11, roles, non-functional requirements)
 - [`docs/scheduling.md`](docs/scheduling.md) — scheduling conventions, with an executable worked example
 - [`docs/ui-decisions.md`](docs/ui-decisions.md) — shared visual foundations and status vocabulary
-- [`docs/adr/`](docs/adr/) — architecture decision records (Python on Workers; change control; Okta OIDC; Cloudflare Access; observability emission)
+- [`docs/adr/`](docs/adr/) — architecture decision records (Python on Workers; change control; Okta OIDC; Cloudflare Access; observability emission; abuse and resource limits)
 - [`docs/prompt-history.md`](docs/prompt-history.md) — the actual development prompts, per the assignment requirement (secrets redacted)

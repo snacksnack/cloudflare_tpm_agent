@@ -44,6 +44,7 @@ history event (PRD C7); the LLM never calls anything in this module.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 
@@ -127,6 +128,14 @@ class Conflict(ApiError):
     code = "conflict"
 
 
+class TooManyRequests(ApiError):
+    """Rate or concurrency limit hit (RC1-730). The Worker maps the
+    retry_after extra onto a Retry-After header."""
+
+    status = 429
+    code = "rate_limited"
+
+
 def require_role(actor, operation):
     """Raise Forbidden unless the actor's role satisfies the operation."""
     required = REQUIRED_ROLES[operation]
@@ -153,17 +162,37 @@ def _next_id(db, kind, prefix):
     return f"{prefix}-{n}"
 
 
+# Permissible date window and effort ceilings (RC1-730). Every as_of,
+# target date, and not-before date flows through _iso_date; every effort
+# amount through _positive_int. The window plus the engine's
+# MAX_SCHEDULING_SPAN_DAYS bound the scheduler's calendar iteration; the
+# effort ceilings bound working-day arithmetic (add_working_days iterates
+# once per day). Five work-years of effort on one story is far beyond any
+# legitimate demo.
+DATE_MIN = "2000-01-01"
+DATE_MAX = "2100-12-31"
+MAX_WORKING_DAYS = 1300  # five 260-working-day years
+MAX_EFFORT_MINUTES = MAX_WORKING_DAYS * scheduler.MINUTES_PER_EFFORT_DAY
+
+
 def _iso_date(value, label):
     try:
-        date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except (TypeError, ValueError):
         raise Invalid(f"{label} must be an ISO date, got {value!r}")
-    return value
+    normalized = parsed.isoformat()
+    if not (DATE_MIN <= normalized <= DATE_MAX):
+        raise Invalid(
+            f"{label} must be between {DATE_MIN} and {DATE_MAX}, got {value!r}"
+        )
+    return normalized
 
 
-def _positive_int(value, label, minimum=1):
+def _positive_int(value, label, minimum=1, maximum=None):
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise Invalid(f"{label} must be an integer >= {minimum}, got {value!r}")
+    if maximum is not None and value > maximum:
+        raise Invalid(f"{label} must be <= {maximum}, got {value!r}")
     return value
 
 
@@ -242,17 +271,32 @@ def normalize_changes(db, changes):
                 f" {{'not_before': iso}}, got {spec!r}"
             )
         if "working_days" in spec:
-            _positive_int(spec["working_days"], f"finish_delays[{key}].working_days")
+            _positive_int(
+                spec["working_days"],
+                f"finish_delays[{key}].working_days",
+                maximum=MAX_WORKING_DAYS,
+            )
         else:
-            _iso_date(spec["not_before"], f"finish_delays[{key}].not_before")
+            spec = {
+                "not_before": _iso_date(
+                    spec["not_before"], f"finish_delays[{key}].not_before"
+                )
+            }
         normalized.setdefault("finish_delays", {})[key] = dict(spec)
     for key, minutes in (changes.get("added_effort_minutes") or {}).items():
         _story(key, "added_effort_minutes")
-        _positive_int(minutes, f"added_effort_minutes[{key}]")
+        _positive_int(
+            minutes, f"added_effort_minutes[{key}]", maximum=MAX_EFFORT_MINUTES
+        )
         normalized.setdefault("added_effort_minutes", {})[key] = minutes
     for key, minutes in (changes.get("remaining_overrides") or {}).items():
         _story(key, "remaining_overrides")
-        _positive_int(minutes, f"remaining_overrides[{key}]", minimum=0)
+        _positive_int(
+            minutes,
+            f"remaining_overrides[{key}]",
+            minimum=0,
+            maximum=MAX_EFFORT_MINUTES,
+        )
         normalized.setdefault("remaining_overrides", {})[key] = minutes
 
     if not normalized:
@@ -273,7 +317,10 @@ def evaluate_changes(db, changes, as_of=None):
     normalized = normalize_changes(db, changes)
     as_of_date = _as_of(db, as_of)
     inputs = schedule_adapter.engine_inputs_from_db(db, as_of_date)
-    result = scheduler.apply_scenario(inputs, normalized)
+    try:
+        result = scheduler.apply_scenario(inputs, normalized)
+    except scheduler.SchedulingSpanError as exc:
+        raise Invalid(str(exc))
     return {
         "as_of_date": as_of_date,
         "state_revision": program_store.get_revision(db),
@@ -302,11 +349,17 @@ def _scenario_payload(row):
     return payload
 
 
-def create_scenario(db, actor, name, changes, now):
+def create_scenario(db, actor, name, changes, now, limiter=None):
+    """`limiter` (RC1-730): a callable that raises TooManyRequests when the
+    actor's combined scenario/proposal creation budget is spent. Called
+    after validation succeeds and just before the write, so invalid input
+    never consumes the budget."""
     require_role(actor, "scenario_create")
     if not name or not str(name).strip():
         raise Invalid("scenario name required")
     normalized = normalize_changes(db, changes)
+    if limiter is not None:
+        limiter()
     scenario_id = _next_id(db, "scenario", "SCN")
     db.exec(
         "INSERT INTO scenarios (id, name, created_by, created_at, changes)"
@@ -517,16 +570,103 @@ def _resolve_mutations(db, normalized, evaluation):
     return mutations
 
 
+def _request_hash(title, scenario_id, changes, as_of):
+    """Stable digest of a proposal-creation request, for idempotency-key
+    conflict detection (RC1-730)."""
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "title": str(title).strip(),
+                "scenario_id": scenario_id,
+                "changes": changes,
+                "as_of": as_of,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
 def create_proposal(
-    db, actor, title, now, scenario_id=None, changes=None, as_of=None
+    db,
+    actor,
+    title,
+    now,
+    scenario_id=None,
+    changes=None,
+    as_of=None,
+    idempotency_key=None,
+    limiter=None,
 ):
+    """Create a proposal. Duplicate-safe (RC1-730):
+
+    - `idempotency_key` (optional, client-supplied, scoped per actor): a
+      retried request with the same key and the same payload returns the
+      original proposal (`idempotent_replay`); the same key with a
+      DIFFERENT payload is a 409 conflict, never a silent reuse.
+    - Without a key, an identical resubmission - same actor, title,
+      normalized change set, and state revision, while the original is
+      still open - also returns the original instead of a twin. Once the
+      revision moves or the original leaves `open`, an identical payload
+      is a genuinely new proposal again.
+
+    `limiter` is the combined creation budget (see create_scenario); it is
+    consumed only when a new row will actually be written - replays and
+    validation failures are free.
+    """
     require_role(actor, "proposal_create")
     if not title or not str(title).strip():
         raise Invalid("proposal title required")
+    if idempotency_key is not None and (
+        not isinstance(idempotency_key, str)
+        or not idempotency_key.strip()
+        or len(idempotency_key) > 128
+    ):
+        raise Invalid("idempotency_key must be a non-empty string of at most"
+                      " 128 characters")
     if scenario_id is not None:
         changes = get_scenario(db, scenario_id)["changes"]
     if changes is None:
         raise Invalid("provide scenario_id or changes")
+
+    request_hash = _request_hash(title, scenario_id, changes, as_of)
+    if idempotency_key is not None:
+        rows = db.exec(
+            "SELECT request_hash, proposal_id FROM proposal_idempotency"
+            " WHERE key = ? AND actor_id = ?",
+            idempotency_key,
+            actor["id"],
+        )
+        if rows:
+            if rows[0]["request_hash"] != request_hash:
+                raise Conflict(
+                    "idempotency_key was already used for a different"
+                    " proposal payload",
+                    reason="idempotency_key_conflict",
+                )
+            replay = get_proposal(db, rows[0]["proposal_id"])
+            replay["idempotent_replay"] = True
+            return replay
+
+    normalized = normalize_changes(db, changes)
+    current_revision = program_store.get_revision(db)
+    duplicates = db.exec(
+        "SELECT id FROM proposals WHERE created_by = ? AND title = ?"
+        " AND changes = ? AND base_revision = ? AND status = ?"
+        " ORDER BY id LIMIT 1",
+        actor["id"],
+        str(title).strip(),
+        json.dumps(normalized, sort_keys=True),
+        current_revision,
+        OPEN,
+    )
+    if duplicates:
+        replay = get_proposal(db, duplicates[0]["id"])
+        replay["idempotent_replay"] = True
+        return replay
+
+    if limiter is not None:
+        limiter()
     evaluation = evaluate_changes(db, changes, as_of=as_of)
     normalized = evaluation["changes"]
     mutations = _resolve_mutations(db, normalized, evaluation)
@@ -560,6 +700,15 @@ def create_proposal(
             evaluation["state_revision"],
             json.dumps(mutations, sort_keys=True),
         )
+        if idempotency_key is not None:
+            db.exec(
+                "INSERT INTO proposal_idempotency (key, actor_id,"
+                " request_hash, proposal_id) VALUES (?, ?, ?, ?)",
+                idempotency_key,
+                actor["id"],
+                request_hash,
+                proposal_id,
+            )
         _append_event(
             db,
             proposal_id,

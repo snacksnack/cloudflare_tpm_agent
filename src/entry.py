@@ -40,15 +40,25 @@ All SQL and domain logic lives in the pure modules (program_store,
 schedule_adapter, scheduler, change_control, auth), shared with pytest via a
 sqlite3 adapter; this module only wires them to the Workers runtime.
 
-Spike endpoints kept from RC1-704:
-  /api/spike/workflow - Python Workflow create/status
+Spike endpoints kept from RC1-704, local-only since RC1-730 (on any
+non-local hostname they 404; locally they require a session, and the AI
+spike draws on the same inference allowances as chat):
+  /api/spike/workflow - Python Workflow status polling
   /api/spike/ai       - Workers AI via AI Gateway; passed the agreed
                         authorized live check 2026-12-02 (ADR-001). Returns a
                         structured "blocked" error when the AI binding is
                         absent.
+
+RC1-730: server-side abuse and resource limits (src/limits.py), enforced in
+the Durable Object so they hold across tabs and Worker instances: per-user
+chat rate, atomically reserved inference allowances (daily per-user/global
+plus concurrency leases), combined scenario/proposal creation budgets,
+request-body byte bounds before JSON parsing, date/effort/scheduling-span
+bounds, and proposal idempotency.
 """
 
 import hmac
+import json
 import secrets as pysecrets
 import time
 from datetime import datetime, timezone
@@ -66,6 +76,7 @@ from pyodide.ffi import create_once_callable, to_js as _to_js
 
 import access
 import auth
+import limits
 import oidc
 import telemetry
 import board as board_model
@@ -188,6 +199,37 @@ class ProgramStateDO(DurableObject):
         super().__init__(ctx, env)
         self.db = DOSqlAdapter(ctx.storage)
         program_store.ensure_schema(self.db)
+        limits.ensure_schema(self.db)
+        # Abuse/resource limits (RC1-730): defaults from limits.DEFAULTS,
+        # each overridable by its LIMIT_* environment variable.
+        def env_var(name):
+            value = getattr(env, name, None)
+            return value if isinstance(value, str) else None
+
+        self.limits_config = limits.config_from_env(env_var)
+
+    def _creation_limiter(self, actor):
+        """Combined scenario/proposal creation budget (RC1-730), consumed by
+        change_control just before a row is written."""
+
+        def limiter():
+            allowed, retry_after, reason = limits.check_creation(
+                self.db, actor["id"], self.limits_config, time.time()
+            )
+            if not allowed:
+                scope = (
+                    "today's scenario/proposal creation allowance"
+                    if reason == "creation_daily"
+                    else "the scenario/proposal creation rate limit"
+                )
+                raise change_control.TooManyRequests(
+                    f"you have reached {scope}; try again in"
+                    f" {retry_after} seconds",
+                    retry_after=retry_after,
+                    reason=reason,
+                )
+
+        return limiter
 
     def _actor(self, token):
         secret = getattr(self.env, "SESSION_SECRET", None)
@@ -233,18 +275,58 @@ class ProgramStateDO(DurableObject):
 
     # -- grounded chat (RC1-708) -------------------------------------------
 
-    async def chat_gather(self, message, conversation, as_of, page_context=None):
+    async def chat_gather(self, token, message, conversation, as_of,
+                          page_context=None):
         """Deterministic half of a chat turn: intent routing, reference
-        resolution, evidence retrieval, scheduling math. Read-only - the
-        narration model never reaches the Durable Object."""
-        return _guarded(
-            lambda: chat.gather(
+        resolution, evidence retrieval, scheduling math. The narration
+        model never reaches the Durable Object. Takes the session token
+        (RC1-730): the DO re-verifies it and consumes one chat-rate token
+        for the verified user BEFORE any message validation or evidence
+        work - every chat request counts, well-formed or not."""
+
+        def run():
+            actor = self._actor(token)
+            allowed, retry_after = limits.check_chat(
+                self.db, actor["id"], self.limits_config, time.time()
+            )
+            if not allowed:
+                raise change_control.TooManyRequests(
+                    "you are sending chat messages faster than the demo"
+                    f" allows; try again in {retry_after} seconds",
+                    retry_after=retry_after,
+                    reason="chat_rate",
+                )
+            return chat.gather(
                 self.db,
                 to_py(message),
                 conversation=to_py(conversation),
                 as_of=to_py(as_of),
                 page_context=to_py(page_context),
             )
+
+        return _guarded(run)
+
+    # -- inference reservations (RC1-730) ----------------------------------
+
+    async def inference_reserve(self, token):
+        """Atomically reserve one inference call for the verified user:
+        daily allowances (per-user and global, midnight-UTC reset) plus
+        concurrency leases. Called by the Worker BEFORE env.AI.run."""
+
+        def run():
+            actor = self._actor(token)
+            return limits.reserve_inference(
+                self.db, actor["id"], self.limits_config, time.time()
+            )
+
+        return _guarded(run)
+
+    async def inference_release(self, reservation):
+        """Free a concurrency slot. No session needed: the reservation id
+        is the capability, releasing is idempotent, and the lease TTL
+        reclaims slots whose caller never gets here."""
+        return _guarded(
+            lambda: limits.release_inference(self.db, to_py(reservation))
         )
 
     # -- scenarios + what-ifs (RC1-707) -----------------------------------
@@ -256,11 +338,18 @@ class ProgramStateDO(DurableObject):
         return _guarded(lambda: change_control.get_scenario(self.db, scenario_id))
 
     async def scenario_create(self, token, name, changes):
-        return _guarded(
-            lambda: change_control.create_scenario(
-                self.db, self._actor(token), to_py(name), to_py(changes), _now_iso()
+        def run():
+            actor = self._actor(token)
+            return change_control.create_scenario(
+                self.db,
+                actor,
+                to_py(name),
+                to_py(changes),
+                _now_iso(),
+                limiter=self._creation_limiter(actor),
             )
-        )
+
+        return _guarded(run)
 
     async def scenario_update(self, token, scenario_id, name, changes):
         return _guarded(
@@ -305,18 +394,23 @@ class ProgramStateDO(DurableObject):
     async def proposal_get(self, proposal_id):
         return _guarded(lambda: change_control.get_proposal(self.db, proposal_id))
 
-    async def proposal_create(self, token, title, scenario_id, changes, as_of):
-        return _guarded(
-            lambda: change_control.create_proposal(
+    async def proposal_create(self, token, title, scenario_id, changes, as_of,
+                              idempotency_key=None):
+        def run():
+            actor = self._actor(token)
+            return change_control.create_proposal(
                 self.db,
-                self._actor(token),
+                actor,
                 to_py(title),
                 _now_iso(),
                 scenario_id=to_py(scenario_id),
                 changes=to_py(changes),
                 as_of=to_py(as_of),
+                idempotency_key=to_py(idempotency_key),
+                limiter=self._creation_limiter(actor),
             )
-        )
+
+        return _guarded(run)
 
     async def proposal_reject(self, token, proposal_id, note):
         return _guarded(
@@ -498,10 +592,18 @@ class Default(WorkerEntrypoint):
                 return await self._proposal(
                     request, path.removeprefix("/api/proposals/")
                 )
-            if path == "/api/spike/workflow":
-                return await self._spike_workflow(params)
-            if path == "/api/spike/ai":
-                return await self._spike_ai()
+            if path.startswith("/api/spike/"):
+                # RC1-730: the spike diagnostics are a local development
+                # mode only, and an explicit one - on any non-local host
+                # they do not exist (404, same as any unknown API path), so
+                # production exposes no diagnostic inference or workflow
+                # status. Locally they additionally require a session.
+                if not oidc.is_local_host(url.hostname):
+                    return Response.json({"error": "not found"}, status=404)
+                if path == "/api/spike/workflow":
+                    return await self._spike_workflow(request, params)
+                if path == "/api/spike/ai":
+                    return await self._spike_ai(request)
         except Exception as exc:  # structured instead of an opaque 1101
             return Response.json({"error": str(exc)}, status=500)
         if path.startswith("/api/"):
@@ -577,13 +679,18 @@ class Default(WorkerEntrypoint):
 
     @staticmethod
     def _rpc_response(result):
-        """Map a _guarded Durable Object result onto an HTTP response."""
+        """Map a _guarded Durable Object result onto an HTTP response.
+        A retry_after extra (RC1-730 rate/concurrency denials) also rides
+        as a Retry-After header."""
         result = to_py(result)
         if result.get("ok"):
             return Response.json(result["data"])
         status = result.get("status", 500)
         body = {k: v for k, v in result.items() if k not in ("ok", "status")}
-        return Response.json(body, status=status)
+        headers = {}
+        if isinstance(body.get("retry_after"), int):
+            headers["Retry-After"] = str(body["retry_after"])
+        return Response.json(body, status=status, headers=headers)
 
     # -- sessions + identity source (RC1-707 substrate, RC1-716 Okta) ------
 
@@ -707,8 +814,9 @@ class Default(WorkerEntrypoint):
                 {"error": "login disabled: SESSION_SECRET is not configured"},
                 status=503,
             )
-        body = to_py(await request.json()) if request.body is not None else {}
-        body = body or {}
+        body, body_error = await self._json_body(request)
+        if body_error:
+            return body_error
         user = auth.demo_user(body.get("user"))
         if user is None:
             return Response.json(
@@ -1136,9 +1244,74 @@ class Default(WorkerEntrypoint):
 
     # -- scenarios + what-ifs (RC1-707) ------------------------------------
 
+    def _limits_config(self):
+        return limits.config_from_env(self._env_var)
+
+    async def _read_body_bytes(self, request, max_bytes):
+        """Read the request body, refusing past max_bytes without buffering
+        the rest (RC1-730). Returns (data, too_large). The Content-Length
+        header, when present and honest, short-circuits; the streamed read
+        is the real bound, so a missing or lying header changes nothing."""
+        length = request.headers.get("Content-Length")
+        if length:
+            try:
+                if int(length) > max_bytes:
+                    return b"", True
+            except ValueError:
+                pass
+        body = request.body
+        if body is None:
+            return b"", False
+        reader = body.getReader()
+        chunks = []
+        total = 0
+        while True:
+            chunk = await reader.read()
+            if to_py(getattr(chunk, "done", False)):
+                break
+            value = getattr(chunk, "value", None)
+            if value is None:
+                continue
+            data = bytes(value.to_py()) if hasattr(value, "to_py") else bytes(value)
+            total += len(data)
+            if total > max_bytes:
+                try:
+                    await reader.cancel()
+                except Exception:
+                    pass
+                return b"", True
+            chunks.append(data)
+        return b"".join(chunks), False
+
     async def _json_body(self, request):
-        body = to_py(await request.json()) if request.body is not None else {}
-        return body or {}
+        """Parse a JSON request body with the byte bound applied BEFORE
+        parsing. Returns (body, None) or (None, error Response): oversized
+        is a 413, undecodable or non-object JSON a controlled 400."""
+        max_bytes = self._limits_config()["max_body_bytes"]
+        raw, too_large = await self._read_body_bytes(request, max_bytes)
+        if too_large:
+            return None, Response.json(
+                {
+                    "error": f"request body too large (max {max_bytes} bytes)",
+                    "code": "payload_too_large",
+                },
+                status=413,
+            )
+        if not raw:
+            return {}, None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, Response.json(
+                {"error": "request body is not valid JSON", "code": "invalid"},
+                status=400,
+            )
+        if not isinstance(body, dict):
+            return None, Response.json(
+                {"error": "request body must be a JSON object", "code": "invalid"},
+                status=400,
+            )
+        return body, None
 
     # -- grounded chat (RC1-708) ---------------------------------------------
 
@@ -1296,9 +1469,15 @@ class Default(WorkerEntrypoint):
         # answer and its LLM Obs trace point at each other.
         request_id = telemetry.new_request_id()
         started_ns = time.time_ns()
-        body = await self._json_body(request)
+        body, body_error = await self._json_body(request)
+        if body_error:
+            return body_error
+        # The DO re-verifies the token and consumes one chat-rate token for
+        # the verified user before touching the message (RC1-730); a denial
+        # comes back as a 429 with retry_after.
         gathered_rpc = to_py(
             await self._do_stub().chat_gather(
+                token,
                 body.get("message"),
                 body.get("conversation"),
                 body.get("as_of"),
@@ -1355,8 +1534,78 @@ class Default(WorkerEntrypoint):
             answer = chat.render_deterministic(gathered)
             model_meta = {"narrator": "deterministic", "model": None, "gateway": None}
             ai_call = None
-        else:
+        elif not hasattr(self.env, "AI"):
+            # No binding means no inference: nothing to reserve.
             answer, model_meta, ai_call = await self._narrate(gathered)
+        else:
+            # Reserve one inference call atomically BEFORE the model runs
+            # (RC1-730): daily allowances plus concurrency leases, held in
+            # the Durable Object so the limits bind across tabs and Worker
+            # instances.
+            reserve_rpc = to_py(await self._do_stub().inference_reserve(token))
+            if not reserve_rpc.get("ok"):
+                return self._rpc_response(reserve_rpc)
+            outcome = reserve_rpc["data"]
+            if outcome.get("allowed"):
+                try:
+                    answer, model_meta, ai_call = await self._narrate(gathered)
+                finally:
+                    # Always free the concurrency slot - an AI error or a
+                    # validator rejection must not strand it. If even the
+                    # release fails, the lease TTL reclaims the slot.
+                    try:
+                        await self._do_stub().inference_release(
+                            outcome["reservation"]
+                        )
+                    except Exception as exc:
+                        print(
+                            f"limits: release failed ({type(exc).__name__});"
+                            " lease TTL will reclaim the slot"
+                        )
+            elif outcome.get("reason") in (
+                "user_daily_exhausted",
+                "global_daily_exhausted",
+            ):
+                # Daily allowance spent: the answer stays, deterministic and
+                # clearly labeled; the model is simply not called.
+                scope = (
+                    "your daily AI-explanation allowance"
+                    if outcome["reason"] == "user_daily_exhausted"
+                    else "the demo's shared daily AI-explanation allowance"
+                )
+                answer = chat.render_deterministic(gathered)
+                model_meta = {
+                    "narrator": "deterministic",
+                    "model": None,
+                    "gateway": None,
+                    "fallback_reason": (
+                        f"{scope} is used up (it resets at midnight UTC);"
+                        " this answer is the deterministic rendering of the"
+                        " evidence, with no model involved"
+                    ),
+                }
+                ai_call = None
+                print(f"limits: inference denied ({outcome['reason']})")
+            else:
+                # Concurrency cap: 429 + Retry-After rather than a silent
+                # deterministic downgrade - the client simply retries.
+                retry_after = outcome.get("retry_after", 5)
+                print(f"limits: inference denied ({outcome.get('reason')})")
+                return Response.json(
+                    {
+                        "error": (
+                            "another answer is still being generated (the"
+                            " demo allows a limited number of simultaneous"
+                            " AI calls); try again in"
+                            f" {retry_after} seconds"
+                        ),
+                        "code": "rate_limited",
+                        "reason": outcome.get("reason"),
+                        "retry_after": retry_after,
+                    },
+                    status=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
         model_meta["request_id"] = request_id
 
         # Telemetry (RC1-714): one LLM Obs trace per Workers AI call, posted
@@ -1393,7 +1642,9 @@ class Default(WorkerEntrypoint):
         _, _, denied = self._gate(request, "whatif_evaluate")
         if denied:
             return denied
-        body = await self._json_body(request)
+        body, body_error = await self._json_body(request)
+        if body_error:
+            return body_error
         result = await self._do_stub().whatif(
             body.get("changes"), body.get("as_of")
         )
@@ -1404,7 +1655,9 @@ class Default(WorkerEntrypoint):
             _, token, denied = self._gate(request, "scenario_create")
             if denied:
                 return denied
-            body = await self._json_body(request)
+            body, body_error = await self._json_body(request)
+            if body_error:
+                return body_error
             result = await self._do_stub().scenario_create(
                 token, body.get("name"), body.get("changes")
             )
@@ -1435,7 +1688,9 @@ class Default(WorkerEntrypoint):
             _, token, denied = self._gate(request, "scenario_update")
             if denied:
                 return denied
-            body = await self._json_body(request)
+            body, body_error = await self._json_body(request)
+            if body_error:
+                return body_error
             result = await self._do_stub().scenario_update(
                 token, scenario_id, body.get("name"), body.get("changes")
             )
@@ -1456,13 +1711,16 @@ class Default(WorkerEntrypoint):
             _, token, denied = self._gate(request, "proposal_create")
             if denied:
                 return denied
-            body = await self._json_body(request)
+            body, body_error = await self._json_body(request)
+            if body_error:
+                return body_error
             result = await self._do_stub().proposal_create(
                 token,
                 body.get("title"),
                 body.get("scenario_id"),
                 body.get("changes"),
                 body.get("as_of"),
+                body.get("idempotency_key"),
             )
             return self._rpc_response(result)
         _, _, denied = self._gate(request, "proposal_read")
@@ -1479,7 +1737,9 @@ class Default(WorkerEntrypoint):
             _, token, denied = self._gate(request, "proposal_reject")
             if denied:
                 return denied
-            body = await self._json_body(request)
+            body, body_error = await self._json_body(request)
+            if body_error:
+                return body_error
             result = await self._do_stub().proposal_reject(
                 token, proposal_id, body.get("note")
             )
@@ -1515,7 +1775,10 @@ class Default(WorkerEntrypoint):
 
     # -- RC1-704 spike endpoints (workflow seam + pending AI live check) ---
 
-    async def _spike_workflow(self, params):
+    async def _spike_workflow(self, request, params):
+        _, _, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         if "id" in params:
             instance = await self.env.APPLY_CHANGES.get(params["id"][0])
             status = await instance.status()
@@ -1534,7 +1797,10 @@ class Default(WorkerEntrypoint):
             status=400,
         )
 
-    async def _spike_ai(self):
+    async def _spike_ai(self, request):
+        _, token, denied = self._gate(request, "program_read")
+        if denied:
+            return denied
         if not hasattr(self.env, "AI"):
             return Response.json(
                 {
@@ -1546,6 +1812,26 @@ class Default(WorkerEntrypoint):
                     "authorized.",
                 },
                 status=503,
+            )
+        # The diagnostic call draws on the same inference allowances as chat
+        # (RC1-730): the spike route cannot bypass the reservation path.
+        reserve_rpc = to_py(await self._do_stub().inference_reserve(token))
+        if not reserve_rpc.get("ok"):
+            return self._rpc_response(reserve_rpc)
+        outcome = reserve_rpc["data"]
+        if not outcome.get("allowed"):
+            retry_after = outcome.get("retry_after", 5)
+            return Response.json(
+                {
+                    "seam": "workers-ai-gateway",
+                    "ok": False,
+                    "error": "inference allowance denied:"
+                    f" {outcome.get('reason')}",
+                    "code": "rate_limited",
+                    "retry_after": retry_after,
+                },
+                status=429,
+                headers={"Retry-After": str(retry_after)},
             )
         model_id, gateway_id = self._model_config()
         try:
@@ -1572,3 +1858,11 @@ class Default(WorkerEntrypoint):
                 {"seam": "workers-ai-gateway", "ok": False, "error": str(exc)},
                 status=502,
             )
+        finally:
+            try:
+                await self._do_stub().inference_release(outcome["reservation"])
+            except Exception as exc:
+                print(
+                    f"limits: release failed ({type(exc).__name__});"
+                    " lease TTL will reclaim the slot"
+                )

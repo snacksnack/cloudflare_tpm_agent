@@ -36,7 +36,10 @@ def board_view(db):
         raise change_control.Conflict("no program data seeded", reason="not_seeded")
 
     inputs = schedule_adapter.engine_inputs_from_db(db, as_of_date)
-    forecast = scheduler.schedule_program(inputs)
+    try:
+        forecast = scheduler.schedule_program(inputs)
+    except scheduler.SchedulingSpanError as exc:
+        raise change_control.Invalid(str(exc))
     cp = forecast["critical_path"]
 
     blockers_of: dict[str, list[str]] = {}

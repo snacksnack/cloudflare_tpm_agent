@@ -128,13 +128,28 @@ and `null` senders), otherwise `Sec-Fetch-Site` must be
 header is refused - bearer-token requests carry no ambient credential and
 are exempt.
 
+**Abuse and resource limits (RC1-730):** on top of identity, every caller
+is bounded server-side by `src/limits.py`, with all counters in the
+Durable Object so they hold across tabs and Worker instances: a per-user
+chat-request token bucket (every chat request counts), inference
+allowances reserved atomically before any `env.AI.run` (per-user/global
+daily with a midnight-UTC reset, plus per-user/global concurrency leases
+with a TTL so failures cannot strand slots), a combined per-user
+scenario/proposal creation budget, request-body byte bounds applied before
+JSON parsing (413 oversized, controlled 400 malformed), permissible
+date/effort ranges with an explicit maximum scheduling span, and
+server-validated proposal idempotency. Rate and concurrency denials are
+429 with `Retry-After`; an exhausted daily inference allowance degrades to
+the labeled deterministic rendering instead. Defaults and exact semantics:
+README "Abuse and resource limits"; decisions: ADR-006.
+
 | Route | What it answers |
 |---|---|
 | `GET /api/health` | live component health (RC1-714): Durable Object reachability via a stats RPC, UI served via a root-asset fetch, AI binding presence with the configured model + gateway identity, telemetry/Okta/Access configured flags (names only, never values), active auth mode; `ok` is the two live checks together |
 | `GET /api/auth/mode` | which login path is active (`okta` / `demo` / `misconfigured` / `disabled`), for the login screen |
 | `GET /api/auth/okta/login` · `/okta/callback` | Okta OIDC authorization-code + PKCE flow (RC1-716): login mints state/nonce/verifier into a signed short-lived cookie and redirects; the callback exchanges the code, validates the ID token against the tenant JWKS, maps Okta groups to a role, and sets the session cookie |
 | `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management (demo login only without Okta config, on a local host); logout clears the Worker session and, when Access is configured, returns `access_logout_url` so the UI ends the edge session too |
-| `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?, "page_context"?}` → answer + citations + evidence + context |
+| `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?, "page_context"?}` → answer + citations + evidence + context; rate-limited per user (429 + `Retry-After`), inference reserved before any model call |
 | `GET /api/board` | program board read model: epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
 | `GET /api/entity/{key}` | epic rollup, story facts, milestone, sprint, or team member by key |
@@ -144,11 +159,11 @@ are exempt.
 | `POST /api/whatif` | one-off scenario evaluation: `{"changes": ...}` → baseline, scenario, reproducible diff (viewer) |
 | `GET·POST /api/scenarios`, `GET·PUT·DELETE /api/scenarios/{id}` | persisted what-if overlays (mutations need planner) |
 | `GET /api/scenarios/{id}/evaluate` | evaluate a stored scenario against the current state |
-| `GET·POST /api/proposals`, `GET /api/proposals/{id}` | proposals: exact change set + impact, bound to a `base_revision` (create needs planner) |
+| `GET·POST /api/proposals`, `GET /api/proposals/{id}` | proposals: exact change set + impact, bound to a `base_revision` (create needs planner); create accepts an optional `idempotency_key` - same key + payload replays the original, conflicting reuse is 409; identical open resubmissions replay without a key |
 | `POST /api/proposals/{id}/apply` | approver only: starts ApplyChangesWorkflow; stale or duplicate applies get a 409 |
 | `POST /api/proposals/{id}/reject` | approver only: reject with an optional note |
 | `POST /api/admin/seed` · `/api/admin/reset` | replace / clear program state (bearer `ADMIN_TOKEN`, fails closed) |
-| `GET /api/spike/workflow?id=` · `/api/spike/ai` | spike endpoints kept from the stack validation; `/api/spike/ai` is the designated probe for the authorized Workers AI check (passed live 2026-12-02, RC1-726; structured 503 under the offline config) |
+| `GET /api/spike/workflow?id=` · `/api/spike/ai` | local-only diagnostics (RC1-730): on any non-local hostname both 404; locally they require a session, and `/api/spike/ai` draws on the same inference allowances as chat. `/api/spike/ai` is the designated probe for the authorized Workers AI check (passed live 2026-12-02, RC1-726; structured 503 under the offline config) |
 
 Scenario change sets keep four kinds distinct (see `docs/scheduling.md`):
 `target_date_changes`, `finish_delays`, `added_effort_minutes`, and
@@ -256,4 +271,5 @@ curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVE
 - `docs/adr/003-okta-oidc.md` — Okta OIDC identity source, demo-mode switch, cookie and CSRF model
 - `docs/adr/004-cloudflare-access.md` — Cloudflare Access edge layer, in-Worker Access JWT check, bypass hardening, configuration as code
 - `docs/adr/005-observability-emission.md` — health endpoint, metadata-only LLM Observability emission, failure isolation, verification split
+- `docs/adr/006-abuse-limits.md` — server-side abuse and resource limits: rate/concurrency/daily allowances, payload and scheduling bounds, proposal idempotency, spike-route restrictions
 - `docs/prompt-history.md` — development prompt history (assignment requirement)

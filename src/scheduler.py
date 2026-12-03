@@ -49,6 +49,18 @@ from datetime import date, timedelta
 
 MINUTES_PER_EFFORT_DAY = 480
 
+# Maximum calendar span the simulation will walk, from as_of_date to the
+# capacity horizon (RC1-730): the main loop iterates day by day, so an
+# as_of far in the past would turn one request into tens of thousands of
+# iterations. Ten years comfortably covers every documented demo and any
+# plausible program window.
+MAX_SCHEDULING_SPAN_DAYS = 3660
+
+
+class SchedulingSpanError(ValueError):
+    """as_of_date and the capacity horizon are further apart than
+    MAX_SCHEDULING_SPAN_DAYS. Callers map this onto a 400."""
+
 PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 UNRANKED_PRIORITY = len(PRIORITY_RANK)  # missing priority sorts after P3
 
@@ -230,6 +242,15 @@ def schedule_program(inputs):
         per_person[day] = per_person.get(day, 0) + row["minutes"]
         if horizon is None or day > horizon:
             horizon = day
+
+    # Bound the simulation's calendar walk (RC1-730): refuse rather than
+    # iterate an unbounded span. Checked before any per-day work.
+    if horizon is not None and (horizon - as_of).days > MAX_SCHEDULING_SPAN_DAYS:
+        raise SchedulingSpanError(
+            f"scheduling span from as_of {as_of.isoformat()} to the capacity"
+            f" horizon {horizon.isoformat()} exceeds"
+            f" {MAX_SCHEDULING_SPAN_DAYS} days"
+        )
 
     # Per-item simulation state.
     state = {}

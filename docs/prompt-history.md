@@ -971,3 +971,44 @@ Clarified the difference between the Worker-only design (as then decided) and th
 *Outcome:* It had not been updated this session; entries 73-77 were added then. Committed in a small docs PR the same day rather than waiting for RC1-728.
 
 </details>
+
+### 78. RC1-730 abuse and resource limits
+
+> Implement RC1-730 using its acceptance criteria and existing repository patterns. Read the ticket, authentication, chat, scheduling, and change-control code first.
+>
+> Use configurable defaults: 10 chat requests/minute/user with burst capacity 3; 1 concurrent inference/user and 3 globally; 100 inference attempts/user/day and 300 globally, resetting at midnight UTC; combined scenario/proposal creation limits of 5/minute/user and 50/day/user. Count all chat requests toward rate limits and reserve inference allowances atomically before calls. Daily inference exhaustion should retain labeled deterministic answers; rate/concurrency limits return 429 with Retry-After.
+>
+> Complete the ticket's payload/date bounds, proposal idempotency, unsupported-request handling, and production spike-route restrictions. Enforce controls server-side across tabs and Worker instances, preserve existing security and approval guarantees, and ensure failures/timeouts release concurrency slots.
+>
+> Test boundaries, concurrent requests, retries, and bypass paths with isolated fixtures and mocked inference. Browser-verify messages and recovery. Update documentation and prompt history, then open a PR with verification evidence. Do not deploy, change account configuration, or load-test production.
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* RC1-730 implemented on one story branch. New pure module
+`src/limits.py` holds every counter in the Durable Object (token buckets,
+daily counters keyed by UTC day, concurrency leases with a TTL), with the
+requested defaults overridable via `LIMIT_*` env vars. The DO consumes one
+chat-rate token per request before message validation, reserves inference
+atomically (daily then concurrency) before any `env.AI.run`, and passes a
+combined creation limiter into scenario/proposal creation. Daily
+exhaustion serves the labeled deterministic rendering; rate and
+concurrency denials are 429 with `Retry-After`. Request bodies are
+byte-bounded by streaming before JSON parsing (413/controlled 400);
+conversation shape caps added; dates bounded to 2000-2100, effort to
+1,300 working days, and the scheduler refuses spans over 3,660 days with
+a typed error. Proposals gained per-actor idempotency keys (replay or
+409 on conflicting reuse) plus implicit replay of identical open
+resubmissions, which also covers retried chat proposals. Off-domain
+requests ("write a poem about PC-23") route to a deterministic
+`unsupported` refusal before reference resolution. Both `/api/spike/*`
+routes 404 on non-local hostnames and require a session locally, with the
+AI spike drawing on the same allowances. 28 new pytest cases (suite 414);
+live-local verification by curl and browser under tightened limits, plus
+three real Workers AI turns proving the reservation path, the labeled
+daily-exhaustion fallback, a live parallel-request concurrency 429, and
+slot release. README, architecture, scheduling docs, and new ADR-006
+updated; `.dev.vars` restored; no deploy, no account changes, no
+production traffic.
+
+</details>
