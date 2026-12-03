@@ -208,9 +208,16 @@ span search does not reliably surface a root span's own tags.
 Telemetry is decoration, never load-bearing: without `DD_API_KEY` nothing
 is posted, the emission call is wrapped so no failure can fail the chat
 turn, and an intake 500 or an unreachable intake leaves only a log line
-naming the status or exception type. Dashboards, monitors, SLOs,
-synthetics, and scorecard wiring live in the central platform repo
-(RC1-715), not here. Decisions and verification split: ADR-005.
+naming the status or exception type. Decisions and verification split:
+ADR-005.
+
+The assets reading this emission live in the central platform repo
+(RC1-715, 2026-12-03): dashboard `wgr-zwn-pd4`, spend + fallback-by-
+outcome monitors, a 99%/30d availability SLO on the edge-up synthetic,
+a catalog entity, and two synthetics against copilot.hihelloreid.com
+(both live and passing since 2026-12-03; the SLO covers both their
+monitors). Thresholds and SLO semantics:
+tpm-automation-platform `docs/delivery/program-copilot-datadog.md`.
 
 ## End-to-end flow by curl
 
