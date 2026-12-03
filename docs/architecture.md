@@ -215,8 +215,8 @@ The assets reading this emission live in the central platform repo
 (RC1-715, 2026-12-03): dashboard `wgr-zwn-pd4`, spend + fallback-by-
 outcome monitors, a 99%/30d availability SLO on the edge-up synthetic,
 a catalog entity, and two synthetics against copilot.hihelloreid.com
-(edge-up live; authenticated health paused pending the Access
-service-token credentials). Thresholds and SLO semantics:
+(both live and passing since 2026-12-03; the SLO covers both their
+monitors). Thresholds and SLO semantics:
 tpm-automation-platform `docs/delivery/program-copilot-datadog.md`.
 
 ## End-to-end flow by curl
