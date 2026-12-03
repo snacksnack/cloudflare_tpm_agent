@@ -14,6 +14,13 @@ can ever trigger is the creation of a reviewable proposal.
 | User input | Chat in a React SPA served by Workers Static Assets |
 | Memory / state | SQLite-backed Durable Object: program state, scenarios, proposals, append-only history |
 
+**Hosted app:** [copilot.hihelloreid.com](https://copilot.hihelloreid.com) —
+requires an authorized Okta account. Reviewers can run the local demo below
+without Cloudflare or Okta credentials.
+
+**AI-assisted development:** [Prompt history](docs/prompt-history.md),
+including the development prompts required by the assignment.
+
 Details and a system diagram: [`docs/architecture.md`](docs/architecture.md).
 
 ## Quickstart (~5 minutes, no Cloudflare account needed)
@@ -25,7 +32,7 @@ git clone https://github.com/snacksnack/cloudflare_tpm_agent.git
 cd cloudflare_tpm_agent
 
 # 1. Build the frontend (the Worker serves web/dist as static assets)
-cd web && npm install && npm run build && cd ..
+cd web && npm ci && npm run build && cd ..
 
 # 2. Local secrets - pick any values; .dev.vars is gitignored
 echo 'ADMIN_TOKEN=pick-a-local-token' > .dev.vars
@@ -71,7 +78,7 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
    or before/after list), with the raw data behind a **Raw evidence**
    disclosure. Clicking a citation opens the record. Each answer carries
    one provenance tag - `computed` under the offline config (see
-   [Verified vs outstanding](#whats-verified-and-whats-outstanding)) - and
+   [Verification](#verification)) - and
    an always-visible "as of · revision · sources" line, with the narrator
    details one **Details** disclosure away.
 2. **Simulate a slip.** Ask *"If PC-23 slips 10 working days, what moves?"*
@@ -104,7 +111,7 @@ If the program state changes between proposal and apply, the apply is
 rejected (409) and the proposal is flagged stale — revision binding is
 strict, so nobody applies a diff computed against a program that has moved.
 
-## What's verified and what's outstanding
+## Verification
 
 **Verified locally (offline config, no Cloudflare account):** everything
 deterministic — seeding and byte-identical fixtures, all C1–C11 chat
@@ -145,17 +152,26 @@ failure, and a controlled validator rejection, plus chat turns fully
 intact through an intake 500, an unreachable intake, and a missing
 `DD_API_KEY`; and the live check against real Datadog indexed the spans
 under `ml_app:program-copilot` with token metrics matching the turns'
-usage responses exactly (evidence in ADR-005). The deployed Worker emits
-nothing until the `DD_API_KEY` Wrangler secret is set (deploy-gated);
-dashboards/monitors/SLOs are RC1-715.
+usage responses exactly (evidence in ADR-005).
 
-**Outstanding:** none for RC1-717 — the edge half went live on
-2026-12-03 (account configuration applied through the Cloudflare
-dashboard; `scripts/setup_access.py` remains the declarative record, and
-its no-flag plan mode doubles as a drift check) and was verified against
-the deployed hostname (ADR-004 has the evidence). Under the offline
-config (no Cloudflare account) every answer remains the labeled
-deterministic rendering.
+**Verified in production (2026-12-03):** the app is deployed at
+[copilot.hihelloreid.com](https://copilot.hihelloreid.com), behind
+Cloudflare Access and Okta. Live edge verification covered denied access,
+the full Okta sign-in chain, two-layer logout, and hostname-bypass refusal
+(evidence in ADR-004). Okta sign-in was also verified against the real
+tenant in local dev on 2026-12-02. Account configuration is recorded in
+`scripts/setup_access.py`; its no-flag plan mode supports drift checks.
+
+The owner verified production chat traces in Datadog after setting the
+Worker's `DD_API_KEY` secret. Both production synthetics are live and
+passing — the anonymous edge check and the authenticated UI + `/api/health`
+check — and both monitors are included in the availability SLO. The
+RC1-715 monitoring configuration exports are merged in the central
+platform repo (see [Observability](#observability)).
+
+The local reviewer path remains independent of those accounts: under the
+offline configuration, answers use labeled deterministic rendering and
+sign-in uses the clearly flagged local demo users.
 
 **Deterministic facts, model explanation.** Every critical fact in a chat
 answer — dates, estimates, statuses, counts — is rendered
@@ -200,7 +216,7 @@ means no access**. The Okta `sub` is the audit identity on scenarios,
 proposals, and history. Demo login is refused while Okta is configured,
 and existing demo sessions stop verifying. Tenant-side setup (one OIDC web
 app): sign-in redirect URI `http://localhost:8787/api/auth/okta/callback`
-(plus the deployed hostname later), a groups claim filter exposing the
+and `https://copilot.hihelloreid.com/api/auth/okta/callback`, a groups claim filter exposing the
 three groups on the `groups` scope, and the groups assigned to users.
 
 **Demo mode (no Okta configuration, local host only).** Three seeded,
@@ -275,15 +291,14 @@ check through an Access service token. Both synthetics are live and
 passing against production, and the SLO covers both monitors (the owner
 supplied the service-token credentials to the secure variables on
 2026-12-03; thresholds and semantics in that repo's
-`docs/delivery/program-copilot-datadog.md`). With the RC1-714 Worker
-deployed and its `DD_API_KEY` secret set, `env:prod` spans appear with
-the first narrated chat turn — health checks and page loads emit nothing
-by design.
+`docs/delivery/program-copilot-datadog.md`). Production chat traces have been verified in Datadog with the RC1-714
+Worker deployed and its `DD_API_KEY` secret set. Health checks and page
+loads emit no LLM traces by design.
 
 ## Configuration and secrets
 
 Secrets are named here, never committed; local values live in `.dev.vars`
-(gitignored), deployed values would live in Wrangler secrets.
+(gitignored); deployed secrets are stored as Wrangler secrets.
 
 | Name | Purpose |
 |---|---|
@@ -291,13 +306,13 @@ Secrets are named here, never committed; local values live in `.dev.vars`
 | `SESSION_SECRET` | HMAC key for session tokens and the OIDC login transaction; auth fails closed without it |
 | `OKTA_ISSUER` | Okta issuer URL (org or custom authorization server); setting all three `OKTA_*` values switches login to Okta OIDC and disables demo mode |
 | `OKTA_CLIENT_ID` | the Okta app's client id |
-| `OKTA_CLIENT_SECRET` | the Okta app's client secret (never committed; `.dev.vars` locally, a Wrangler secret once deploys are authorized) |
+| `OKTA_CLIENT_SECRET` | the Okta app's client secret (never committed; `.dev.vars` locally, a Wrangler secret in production) |
 | `OKTA_GROUP_VIEWER` / `OKTA_GROUP_PLANNER` / `OKTA_GROUP_APPROVER` | optional overrides for the group names mapped to each role |
 | `CF_ACCESS_TEAM_DOMAIN` | Zero Trust team domain (deployed only); with `CF_ACCESS_AUD` it switches on the Worker's Access JWT check - never set in local dev |
 | `CF_ACCESS_AUD` | the Access application's audience tag (printed by `scripts/setup_access.py`) |
 | `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Access service-token credentials for non-browser clients against the deployed host (read by `scripts/seed.py`); not needed locally |
 | `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` / `ACCESS_OKTA_CLIENT_ID` / `ACCESS_OKTA_CLIENT_SECRET` / `OKTA_ORG_URL` | inputs to `scripts/setup_access.py` (the Okta app for Access is a second OIDC app, not the Worker's); used only when the gated `--apply` run is authorized |
-| `DD_API_KEY` | Datadog API key for LLM Observability emission (RC1-714); telemetry is off entirely without it. `.dev.vars` locally, a Wrangler secret only with deploy authorization |
+| `DD_API_KEY` | Datadog API key for LLM Observability emission (RC1-714); telemetry is off entirely without it. `.dev.vars` locally, a Wrangler secret in production |
 
 Non-secret configuration is wrangler `vars`: `LLAMA_MODEL`,
 `AI_GATEWAY_ID`, `DD_SITE`, and `DD_ENV` in `wrangler.jsonc` (`.dev.vars`
@@ -319,22 +334,6 @@ monitors; `DD_INTAKE_URL` exists only as a test seam for
   block and the evidence panel are the authoritative view. The validator
   itself is unchanged — the explanation check runs it first and adds
   stricter rules on top.
-- **Okta sign-in is verified against the live tenant** (2026-12-02): the
-  owner created the Program Copilot app in the Okta admin UI and completed
-  a real end-to-end login in local dev, matching the earlier mock-IdP and
-  mocked-token verification with no code change. Reviewers without the
-  tenant's secrets still get the clearly-flagged demo mode, which is
-  local-only and fails closed everywhere else.
-- **Deployed at `copilot.hihelloreid.com`** (2026-12-03), behind the
-  live Cloudflare Access edge layer (RC1-717): in-Worker JWT
-  verification shipped and mock-verified, account configuration applied
-  by the owner through the Cloudflare dashboard (matching what
-  `scripts/setup_access.py` declares; its plan mode is the drift check),
-  and the edge half verified live - denied access, the full Okta chain,
-  two-layer logout, and hostname-bypass refusal (evidence in ADR-004).
-  The Datadog synthetics (RC1-715) are both live and passing against
-  this deployment: the edge-up check and the authenticated UI +
-  `/api/health` check through the Access service token.
 - **Every live milestone forecast is deliberately incomplete.** The seeded
   imperfections (unestimated stories, exhausted capacity) keep the risk
   views honest, and no scenario change kind repairs missing estimates — so
