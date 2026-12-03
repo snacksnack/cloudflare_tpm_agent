@@ -126,9 +126,23 @@ five-step protocol, full sanitized evidence, and which negative checks were
 live vs controlled are recorded in
 [`docs/adr/001-python-on-workers.md`](docs/adr/001-python-on-workers.md).
 
+**Verified locally against a labeled mock Zero Trust team (2026-12-02,
+RC1-717):** the Worker's Access JWT check, through the real
+workerd/WebCrypto path against `scripts/mock_access.py` - refusals without
+a JWT (APIs and dashboard shell), live rejection of tampered-signature /
+wrong-audience / wrong-issuer / expired JWTs, service-token identities,
+the full demo login + board + chat flow behind the gate, CSRF unchanged,
+logout returning the Access logout URL, partial-config fail-closed, and
+local dev unaffected with Access unconfigured. This is a mechanics check,
+not a live Zero Trust verification.
+
 **Outstanding:** hosted-deployment checks — no deploy happens without
-explicit authorization. Under the offline config (no Cloudflare account)
-every answer remains the labeled deterministic rendering.
+explicit authorization. For RC1-717 that is the whole edge half: creating
+the Access application (`scripts/setup_access.py --apply`), the deployed
+hostname redirecting anonymous users to Okta, real injected Access JWTs,
+and direct-origin bypass checks in production (steps in ADR-004). Under
+the offline config (no Cloudflare account) every answer remains the
+labeled deterministic rendering.
 
 **Deterministic facts, model explanation.** Every critical fact in a chat
 answer — dates, estimates, statuses, counts — is rendered
@@ -197,6 +211,26 @@ Design details and the mocked-vs-live verification split:
 ships `scripts/mock_okta.py`, a labeled mock IdP that exercises the full
 flow locally; it is a mechanics check, not a live-tenant verification.
 
+**Edge layer (RC1-717, deployed only).** Once deployment is authorized, a
+Cloudflare Access application (Okta as the Zero Trust identity provider)
+fronts the deployed hostname, and the Worker independently verifies the
+JWT Access injects (`Cf-Access-Jwt-Assertion`) on every request it
+executes - APIs, auth routes, and the dashboard shell alike - so requests
+that bypass the edge (an alternate hostname, a direct origin fetch) are
+refused even if they somehow reach the Worker. The check switches on
+exactly when `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set: local
+dev and the reviewer demo set neither and are unaffected; partial
+configuration refuses every request (fail closed). `workers.dev` and
+preview hostnames are disabled in `wrangler.jsonc` so Access's hostname is
+the only front door. Logout then ends both layers: the Worker clears its
+session cookie and hands the UI the Access logout URL. The account-side
+configuration (identity provider, Access application, allow policy) is
+captured as an idempotent plan-by-default script,
+`scripts/setup_access.py` - running it with `--apply` is a gated account
+change. Design, verification split, and the labeled mock
+(`scripts/mock_access.py`):
+[`docs/adr/004-cloudflare-access.md`](docs/adr/004-cloudflare-access.md).
+
 ## Configuration and secrets
 
 Secrets are named here, never committed; local values live in `.dev.vars`
@@ -210,6 +244,10 @@ Secrets are named here, never committed; local values live in `.dev.vars`
 | `OKTA_CLIENT_ID` | the Okta app's client id |
 | `OKTA_CLIENT_SECRET` | the Okta app's client secret (never committed; `.dev.vars` locally, a Wrangler secret once deploys are authorized) |
 | `OKTA_GROUP_VIEWER` / `OKTA_GROUP_PLANNER` / `OKTA_GROUP_APPROVER` | optional overrides for the group names mapped to each role |
+| `CF_ACCESS_TEAM_DOMAIN` | Zero Trust team domain (deployed only); with `CF_ACCESS_AUD` it switches on the Worker's Access JWT check - never set in local dev |
+| `CF_ACCESS_AUD` | the Access application's audience tag (printed by `scripts/setup_access.py`) |
+| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Access service-token credentials for non-browser clients against the deployed host (read by `scripts/seed.py`); not needed locally |
+| `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` / `ACCESS_OKTA_CLIENT_ID` / `ACCESS_OKTA_CLIENT_SECRET` / `OKTA_ORG_URL` | inputs to `scripts/setup_access.py` (the Okta app for Access is a second OIDC app, not the Worker's); used only when the gated `--apply` run is authorized |
 | (future, RC1-714) | Datadog API key, per the PRD |
 
 Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
@@ -235,8 +273,12 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
   mocked-token verification with no code change. Reviewers without the
   tenant's secrets still get the clearly-flagged demo mode, which is
   local-only and fails closed everywhere else.
-- **Local dev only.** Deployment, Cloudflare Access at the edge (RC1-717),
-  and the Datadog synthetic are gated on explicit authorization.
+- **Local dev only.** Deployment and the Datadog synthetic are gated on
+  explicit authorization. The Cloudflare Access edge layer (RC1-717) is
+  fully prepared - in-Worker JWT verification shipped and mock-verified,
+  account configuration scripted plan-by-default - but its edge half
+  (the real Access application) cannot exist before a deploy is
+  authorized, so no live Access check has run.
 - **Every live milestone forecast is deliberately incomplete.** The seeded
   imperfections (unestimated stories, exhausted capacity) keep the risk
   views honest, and no scenario change kind repairs missing estimates — so

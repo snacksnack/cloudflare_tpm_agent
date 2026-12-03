@@ -7,6 +7,14 @@
   "main": "src/entry.py",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["python_workers", "python_workflows"],
+  // RC1-717: Cloudflare Access protects the one deployed hostname, so the
+  // Worker must not be reachable on hostnames Access does not front. The
+  // workers.dev route and version preview URLs stay off; the deploy adds a
+  // route/custom domain for the protected hostname only. The Worker also
+  // verifies the Access JWT itself (src/access.py), so even an unexpected
+  // hostname cannot serve the APIs.
+  "workers_dev": false,
+  "preview_urls": false,
   "durable_objects": {
     "bindings": [
       { "name": "PROGRAM_STATE", "class_name": "ProgramStateDO" }
@@ -31,8 +39,11 @@
   "assets": {
     "directory": "web/dist",
     "binding": "ASSETS",
+    // RC1-717: every request executes the Worker (which serves assets via
+    // the binding), so the in-Worker Access JWT check covers the dashboard
+    // shell as well as the APIs - not just paths matching a prefix list.
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": true
   },
   "observability": { "enabled": true }
 }

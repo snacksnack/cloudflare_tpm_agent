@@ -12,11 +12,17 @@ flowchart TB
         SPA["React SPA (web/)<br/>Chat · Board · Scenarios · Proposals<br/>keyed by signed-in identity"]
     end
 
+    EDGE["Cloudflare Access (deployed hostname only, RC1-717)<br/>Okta as Zero Trust IdP · injects Cf-Access-Jwt-Assertion<br/>absent in local dev"]
+
     subgraph Worker["Python Worker (src/entry.py)"]
+        AGATE["Access JWT check (src/access.py)<br/>every request, when CF_ACCESS_* is set<br/>edge-bypass requests refused"]
         AUTH["Auth (src/auth.py + src/oidc.py)<br/>Okta OIDC (PKCE) or local-only demo login<br/>HMAC-signed session cookie, roles checked on every route"]
         ROUTES["/api/* routes"]
         ASSETS["Workers Static Assets<br/>serves web/dist, SPA fallback"]
     end
+
+    SPA -.->|"deployed: via Access"| EDGE
+    EDGE -.-> AGATE
 
     subgraph DO["ProgramStateDO (SQLite-backed Durable Object)"]
         STORE["Program state (src/program_store.py)<br/>epics · stories · dependencies · milestones<br/>sprints · team · capacity"]
@@ -98,6 +104,19 @@ in sync.
 
 ## API surface
 
+**Edge layer first (RC1-717):** when `CF_ACCESS_TEAM_DOMAIN` and
+`CF_ACCESS_AUD` are configured (deployed only - local dev sets neither),
+every request the Worker executes - every route below plus the dashboard
+shell, since `run_worker_first` is on - must carry the signed JWT
+Cloudflare Access injects (`Cf-Access-Jwt-Assertion`), verified in the
+Worker against the team's public keys (issuer, audience, expiry, identity;
+RS256 via WebCrypto). Requests that bypass the edge are refused with 403
+`access_denied`; partial Access configuration refuses everything with 503
+(fail closed). Non-browser clients additionally present an Access service
+token at the edge (`scripts/seed.py` reads `CF_ACCESS_CLIENT_ID`/`-SECRET`).
+Alternate hostnames are off in config (`workers_dev: false`,
+`preview_urls: false`). Design and verification split: ADR-004.
+
 All routes require a session except `/api/health`, `/api/auth/*`, and the
 bearer-token admin routes. Sessions ride in an `HttpOnly; SameSite=Lax`
 cookie (`Secure` on https) or as `Authorization: Bearer`. On top of the
@@ -114,7 +133,7 @@ are exempt.
 | `GET /api/health` | component reachability + active auth mode |
 | `GET /api/auth/mode` | which login path is active (`okta` / `demo` / `misconfigured` / `disabled`), for the login screen |
 | `GET /api/auth/okta/login` · `/okta/callback` | Okta OIDC authorization-code + PKCE flow (RC1-716): login mints state/nonce/verifier into a signed short-lived cookie and redirects; the callback exchanges the code, validates the ID token against the tenant JWKS, maps Okta groups to a role, and sets the session cookie |
-| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management (demo login only without Okta config, on a local host) |
+| `POST /api/auth/login` · `/logout` · `GET /api/auth/me` | demo session management (demo login only without Okta config, on a local host); logout clears the Worker session and, when Access is configured, returns `access_logout_url` so the UI ends the edge session too |
 | `POST /api/chat` | grounded chat: `{"message", "conversation"?, "as_of"?, "page_context"?}` → answer + citations + evidence + context |
 | `GET /api/board` | program board read model: epics + stories merged with the deterministic forecast, dependency edges, milestone forecasts, critical path, capacity warnings; stamped with `as_of_date` and `state_revision` |
 | `GET /api/program` | seeded counts + fixture metadata (includes `state_revision`) |
@@ -195,4 +214,5 @@ curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVE
 - `docs/adr/001-python-on-workers.md` — Python-on-Workers decision, spike evidence, outstanding live checks, per-component TypeScript fallbacks
 - `docs/adr/002-change-control.md` — scenarios, proposals, apply pipeline, roles
 - `docs/adr/003-okta-oidc.md` — Okta OIDC identity source, demo-mode switch, cookie and CSRF model
+- `docs/adr/004-cloudflare-access.md` — Cloudflare Access edge layer, in-Worker Access JWT check, bypass hardening, configuration as code
 - `docs/prompt-history.md` — development prompt history (assignment requirement)
