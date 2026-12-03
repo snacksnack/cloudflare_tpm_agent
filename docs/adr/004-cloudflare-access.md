@@ -1,7 +1,7 @@
 # ADR-004: Cloudflare Access at the edge (RC1-717)
 
-**Status:** Accepted 2026-12-02 (configuration prepared; edge half gated on
-deploy authorization)
+**Status:** Accepted 2026-12-02; edge half live on `copilot.hihelloreid.com`
+2026-12-03 (verification below)
 **Context:** PRD "Users and roles" decided layered authentication on
 2026-12-01: Okta OIDC in the Worker (ADR-003, shipped in RC1-716), and
 Cloudflare Access in front of the deployed hostname with Okta as the Zero

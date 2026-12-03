@@ -116,5 +116,7 @@ for the labeled mock intake.
   root + child pair.
 
 Not verified here, by design: dashboards, monitors, SLOs, synthetics, and
-scorecard wiring (RC1-715), and the deployed Worker's emission (the
-`DD_API_KEY` Wrangler secret is deploy-gated).
+scorecard wiring (RC1-715, recorded in the central platform repo).
+Update (2026-12-03): the deployed Worker's emission was verified after the
+owner set its `DD_API_KEY` Wrangler secret - production chat traces appear
+in Datadog under `ml_app:program-copilot`.
