@@ -261,8 +261,22 @@ fallback), and a `request_id` that also rides in the chat response's
 construction - an allowlist (`src/telemetry.py`) with no field that could
 carry prompt content, credentials, cookies, or exception text - and
 telemetry failures never fail a chat turn. Deterministic-only turns emit
-nothing. Dashboards, monitors, SLOs, and synthetics are RC1-715 (central
-platform repo), not this repo. Decisions and evidence: ADR-005.
+nothing. Decisions and evidence: ADR-005.
+
+The Datadog assets over this emission live in the central platform repo
+(tpm-automation-platform, RC1-715, created 2026-12-03): service dashboard
+`wgr-zwn-pd4`, a daily LLM spend monitor, a narration-fallback monitor
+that multi-alerts by outcome (model failure vs validator rejection), an
+availability SLO (99%/30d, `service:program-copilot`), a catalog entity,
+and two synthetics against the production host — an anonymous edge-up
+check (live: asserts the 302-to-Access-login posture, so it guards the
+protection as much as uptime) and an authenticated UI + `/api/health`
+check through an Access service token (paused until the owner supplies
+the credentials to the secure variables; activation is one command,
+documented in that repo's `docs/delivery/program-copilot-datadog.md`).
+Until this Worker is redeployed with the `DD_API_KEY` secret, the
+emission-backed widgets show local-dev data only; the synthetics and SLO
+run against production now.
 
 ## Configuration and secrets
 
@@ -316,7 +330,9 @@ monitors; `DD_INTAKE_URL` exists only as a test seam for
   `scripts/setup_access.py` declares; its plan mode is the drift check),
   and the edge half verified live - denied access, the full Okta chain,
   two-layer logout, and hostname-bypass refusal (evidence in ADR-004).
-  The Datadog synthetic remains gated on explicit authorization.
+  The Datadog synthetics now exist (RC1-715): the edge-up check is live
+  and passing against this deployment; the authenticated health check is
+  paused until the owner supplies the Access service-token credentials.
 - **Every live milestone forecast is deliberately incomplete.** The seeded
   imperfections (unestimated stories, exhausted capacity) keep the risk
   views honest, and no scenario change kind repairs missing estimates — so
