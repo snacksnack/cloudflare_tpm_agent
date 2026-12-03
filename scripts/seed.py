@@ -19,12 +19,43 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import program_fixtures  # noqa: E402  (path set up above)
 import remaining_fixtures  # noqa: E402
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Admin and Access credentials must never follow a redirect.
+        return None
+
+
+def _response_body(response):
+    if 300 <= response.code < 400:
+        target = urlsplit(response.headers.get("Location", ""))
+        return {
+            "error": "unexpected_redirect",
+            "redirect_host": target.hostname or "",
+            "cf_ray": response.headers.get("CF-Ray", ""),
+            "message": "Redirect not followed; verify service-token authentication and application policy.",
+        }
+    raw = response.read()
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        # Do not print HTML, cookies, or redirect URLs: auth error pages may
+        # contain credentials or session data. The Ray ID identifies the
+        # request in Cloudflare logs without exposing the response body.
+        return {
+            "error": "non_json_response",
+            "content_type": response.headers.get("Content-Type", ""),
+            "cf_ray": response.headers.get("CF-Ray", ""),
+            "message": "Expected JSON; check Access/Security logs for this request.",
+        }
 
 
 def _post(url, token, payload):
@@ -47,10 +78,10 @@ def _post(url, token, payload):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request) as response:
-            return response.status, json.loads(response.read())
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30) as response:
+            return response.status, _response_body(response)
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read() or b"{}")
+        return exc.code, _response_body(exc)
 
 
 def main(argv=None):
@@ -87,7 +118,7 @@ def main(argv=None):
 
     print(f"HTTP {status}")
     print(json.dumps(body, indent=2, sort_keys=True))
-    return 0 if 200 <= status < 300 else 1
+    return 0 if 200 <= status < 300 and body.get("error") != "non_json_response" else 1
 
 
 if __name__ == "__main__":
