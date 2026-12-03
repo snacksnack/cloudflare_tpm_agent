@@ -213,10 +213,9 @@ ADR-005.
 
 The assets reading this emission live in the central platform repo
 (RC1-715, 2026-12-03): dashboard `wgr-zwn-pd4`, spend + fallback-by-
-outcome monitors, a 99%/30d availability SLO on the edge-up synthetic,
-a catalog entity, and two synthetics against copilot.hihelloreid.com
-(both live and passing since 2026-12-03; the SLO covers both their
-monitors). Thresholds and SLO semantics:
+outcome monitors, a 99%/30d availability SLO over both synthetics'
+monitors, a catalog entity, and two synthetics against
+copilot.hihelloreid.com (both live and passing since 2026-12-03). Thresholds and SLO semantics:
 tpm-automation-platform `docs/delivery/program-copilot-datadog.md`.
 
 ## End-to-end flow by curl
@@ -252,7 +251,7 @@ curl -s 'localhost:8787/api/history?limit=10' -H "Authorization: Bearer $APPROVE
 - `docs/prd.md` — product requirements and capability list (C1–C11)
 - `docs/scheduling.md` — scheduling conventions and an executable worked example
 - `docs/ui-decisions.md` — shared visual foundations and status vocabulary
-- `docs/adr/001-python-on-workers.md` — Python-on-Workers decision, spike evidence, outstanding live checks, per-component TypeScript fallbacks
+- `docs/adr/001-python-on-workers.md` — Python-on-Workers decision, spike evidence, live and production checks, per-component TypeScript fallbacks
 - `docs/adr/002-change-control.md` — scenarios, proposals, apply pipeline, roles
 - `docs/adr/003-okta-oidc.md` — Okta OIDC identity source, demo-mode switch, cookie and CSRF model
 - `docs/adr/004-cloudflare-access.md` — Cloudflare Access edge layer, in-Worker Access JWT check, bypass hardening, configuration as code

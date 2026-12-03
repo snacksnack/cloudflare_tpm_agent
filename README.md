@@ -18,8 +18,8 @@ can ever trigger is the creation of a reviewable proposal.
 requires an authorized Okta account. Reviewers can run the local demo below
 without Cloudflare or Okta credentials.
 
-**AI-assisted development:** [Prompt history](docs/prompt-history.md),
-including the development prompts required by the assignment.
+**AI-assisted development:** [Prompt history](docs/prompt-history.md#reviewer-guide)
+(start with the reviewer guide), including the development prompts required by the assignment.
 
 Details and a system diagram: [`docs/architecture.md`](docs/architecture.md).
 
@@ -359,5 +359,5 @@ There is deliberately no deploy job.
 - [`docs/prd.md`](docs/prd.md) — product requirements (capabilities C1–C11, roles, non-functional requirements)
 - [`docs/scheduling.md`](docs/scheduling.md) — scheduling conventions, with an executable worked example
 - [`docs/ui-decisions.md`](docs/ui-decisions.md) — shared visual foundations and status vocabulary
-- [`docs/adr/`](docs/adr/) — architecture decision records (Python on Workers; change control)
+- [`docs/adr/`](docs/adr/) — architecture decision records (Python on Workers; change control; Okta OIDC; Cloudflare Access; observability emission)
 - [`docs/prompt-history.md`](docs/prompt-history.md) — the actual development prompts, per the assignment requirement (secrets redacted)

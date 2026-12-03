@@ -3,7 +3,9 @@
 **Status:** Accepted 2026-12-01 (spike executed 2026-12-01, RC1-704).
 Workers AI via AI Gateway was live-verified 2026-12-02 (RC1-726, below), so
 all three seams have now passed in local dev against the real account.
-**Hosted-deployment checks remain outstanding.**
+The Python Worker, its SQLite Durable Object, and the AI binding were
+deployed to production on 2026-12-03 (item 3 below). An apply Workflow run
+on the deployed host is not yet recorded.
 **Deciders:** Reid Collins
 
 ## Context
@@ -92,9 +94,15 @@ computed locally at generation time).
    (free tier, request logging on, standard Workers AI billing, no cache /
    rate limit / spend features) and traversal was confirmed in its logs.
 3. **Production deploy** of a Python Worker with DO + Workflow + packages:
-   deploy is explicitly gated for this project. Local-dev passes do not prove
-   production parity (e.g., the Python DO docs gap above). **Still
-   outstanding.**
+   ~~deploy is explicitly gated for this project~~ **deployed 2026-12-03**
+   to `copilot.hihelloreid.com`. Recorded production evidence: the Worker
+   serves the SPA and API behind Cloudflare Access, the Durable Object holds
+   the seeded program (loaded through `scripts/seed.py`) and serves the
+   board, `/api/health` passes its live DO and asset checks, Okta sign-in
+   and two-layer logout work (ADR-004), and Workers AI narration from the
+   deployed Worker appears as chat traces in Datadog (ADR-005). **Not yet
+   recorded:** a proposal applied through `ApplyChangesWorkflow` on the
+   deployed host; that seam is verified in local dev only.
 
 ### Agreed protocol for the first authorized AI check (decided 2026-12-01)
 
@@ -224,7 +232,9 @@ a hunch. Record any triggered fallback in a follow-up ADR.
   present, with the deterministic fallback live-verified for inference
   failure and validator rejection. The offline config remains the default
   for reviewers without a Cloudflare account and still produces labeled
-  deterministic answers. Hosted-deployment checks remain outstanding.
+  deterministic answers.
+- Update (2026-12-03, RC1-717/714): production deploy done; see item 3 under
+  "Live checks" for what was verified there and what was not.
 - `wrangler.offline.jsonc` (canonical config minus the AI binding) stays in the
   repo so reviewers without a Cloudflare account can run everything except AI;
   a test keeps it in sync with `wrangler.jsonc`.
