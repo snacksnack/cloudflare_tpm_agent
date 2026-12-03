@@ -19,8 +19,9 @@ The layer is only real when both halves exist:
   application for the deployed hostname, allowing only identities that
   authenticated through the Okta identity provider. This is account
   state, captured as code in `scripts/setup_access.py` (see decision 4),
-  and it is NOT created until deployment is authorized - the PRD gates all
-  Cloudflare account mutations.
+  and it was NOT created until deployment was authorized - the PRD gates
+  all Cloudflare account mutations. (Authorized and applied by the owner
+  through the Cloudflare dashboard on 2026-12-03.)
 - **Worker half (this repo, shipped):** Access injects a signed JWT
   (`Cf-Access-Jwt-Assertion`) into every request it proxies to the origin.
   `src/access.py` + the `_access_gate` in `src/entry.py` verify that JWT
@@ -137,13 +138,31 @@ those TTLs - same bound as ADR-003).
   logout URL; partial config 503 for everything (a valid JWT does not
   open it); original `.dev.vars` restored and local dev verified
   unaffected. This is **not** a live Zero Trust check.
-- **Live (outstanding, deploy-gated):** everything edge-side - running
-  `setup_access.py --apply`, the deployed hostname redirecting anonymous
-  browsers to Okta, `Cf-Access-Jwt-Assertion` injected by the real edge,
-  direct-origin bypass attempts refused in production, Access logout
-  against the real team domain, and the absence of any workers.dev
-  route. The remaining steps are documented in the README ("Edge layer
-  (RC1-717)") and refuse to start without explicit authorization.
+- **Live deployed (2026-12-03, `copilot.hihelloreid.com`):** the account
+  configuration was applied through the Cloudflare dashboard (the
+  identity provider, Access application, and allow policy that
+  `setup_access.py` declares; the script's no-flag plan mode remains the
+  drift check), the Worker deployed with `CF_ACCESS_TEAM_DOMAIN` and
+  `CF_ACCESS_AUD` set, and the edge half verified against the real
+  hostname: anonymous requests to `/`, `/api/auth/me`, and `/api/board`
+  all answer 302 to the `hihelloreid.cloudflareaccess.com` login (zero
+  app bytes served), a forged `Cf-Access-Jwt-Assertion` header on an
+  anonymous request changes nothing (still 302 at the edge), the
+  workers.dev hostname serves nothing (404, route disabled), and
+  `/api/health` behind a real Access session reports
+  `access_configured: true`. The full Okta chain ran live: the Access
+  login page offers exactly the `program-copilot-okta` provider, which
+  hands off to the real Okta tenant with
+  `redirect_uri=<team>/cdn-cgi/access/callback` (the second OIDC app,
+  distinct from the Worker's); a completed sign-in reaches the seeded
+  dashboard with the Worker session and role intact on top of the edge
+  session. Logout ran live across both layers: the Worker logout
+  cleared its cookie and returned `access_logout_url`, the SPA followed
+  it to `/cdn-cgi/access/logout`, and Access confirmed the edge session
+  ended - the next request was back at the Okta-only login page. The
+  deployed board carries the seed fixtures, loaded through
+  `scripts/seed.py`, whose `CF-Access-Client-Id`/`-Secret` service-token
+  headers are how an admin request passes the edge.
 
 ## Consequences
 
