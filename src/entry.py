@@ -24,6 +24,11 @@ and issues the same signed session cookie.
 Demo login stays only when no Okta config is present AND the host is local;
 partial config or a non-local host without Okta fails closed.
 
+RC1-714: observability emission. /api/health reports live component
+reachability, and after each Workers AI call the Worker posts a
+metadata-only LLM Observability trace (src/telemetry.py) to the Datadog
+intake via ctx.waitUntil - telemetry failures never fail a user request.
+
 RC1-707: signed-session auth with seeded demo users (src/auth.py), scenario
 CRUD and what-if evaluation, proposals bound to an exact change set and
 state revision, and the apply pipeline coordinated by ApplyChangesWorkflow
@@ -62,6 +67,7 @@ from pyodide.ffi import create_once_callable, to_js as _to_js
 import access
 import auth
 import oidc
+import telemetry
 import board as board_model
 import change_control
 import chat
@@ -509,17 +515,55 @@ class Default(WorkerEntrypoint):
         return self.env.PROGRAM_STATE.get(do_id)
 
     async def _health(self, request):
+        """Component health (RC1-714): live reachability for the Durable
+        Object (a stats RPC) and the UI (the root asset via the assets
+        binding), binding presence plus configured identity for Workers AI
+        (a live inference is billed per call, so reachability is exercised
+        by /api/spike/ai and each chat turn, not per health check), and
+        configuration-by-name-only booleans - never a secret value. `ok`
+        is the two live checks together."""
         kind, _ = self._okta_state()
         access_kind, _ = access.config_state(self._env_var)
+        dd_kind, _ = telemetry.config_state(self._env_var)
+        model_id, gateway_id = self._model_config()
+
+        durable_object = {"bound": hasattr(self.env, "PROGRAM_STATE")}
+        if durable_object["bound"]:
+            try:
+                stats = to_py(await self._do_stub().stats())
+                durable_object["reachable"] = isinstance(stats, dict)
+            except Exception as exc:
+                durable_object["reachable"] = False
+                durable_object["error"] = type(exc).__name__
+        else:
+            durable_object["reachable"] = False
+
+        ui = {"bound": hasattr(self.env, "ASSETS")}
+        if ui["bound"]:
+            try:
+                url = urlparse(request.url)
+                asset = await self.env.ASSETS.fetch(f"{url.scheme}://{url.netloc}/")
+                ui["served"] = asset.status == 200
+            except Exception as exc:
+                ui["served"] = False
+                ui["error"] = type(exc).__name__
+        else:
+            ui["served"] = False
+
         return {
-            "ok": True,
+            "ok": durable_object["reachable"] and ui["served"],
             "service": "program-copilot",
             "auth_mode": self._auth_mode(request),
             "components": {
-                "durable_object": hasattr(self.env, "PROGRAM_STATE"),
-                "workflow": hasattr(self.env, "APPLY_CHANGES"),
-                "ai": hasattr(self.env, "AI"),
-                "assets": hasattr(self.env, "ASSETS"),
+                "durable_object": durable_object,
+                "workflow": {"bound": hasattr(self.env, "APPLY_CHANGES")},
+                "ai": {
+                    "bound": hasattr(self.env, "AI"),
+                    "model": model_id,
+                    "gateway": gateway_id,
+                },
+                "ui": ui,
+                "telemetry": {"configured": dd_kind == "configured"},
                 "admin_token_configured": bool(
                     getattr(self.env, "ADMIN_TOKEN", None)
                 ),
@@ -1104,6 +1148,53 @@ class Default(WorkerEntrypoint):
             getattr(self.env, "AI_GATEWAY_ID", None) or DEFAULT_AI_GATEWAY_ID,
         )
 
+    # -- Datadog LLM Observability emission (RC1-714) ------------------------
+
+    def _emit_chat_telemetry(self, request_id, intent, ai_call, started_ns):
+        """Build, validate, and schedule one trace for a Workers AI call.
+        The POST runs after the response via ctx.waitUntil; src/telemetry.py
+        guarantees the payload is metadata-only (ids, enums, token counts -
+        no prompt content, no credentials, no exception text)."""
+        kind, config = telemetry.config_state(self._env_var)
+        if kind != "configured":
+            return  # no DD_API_KEY: telemetry off, chat unaffected
+        model_id, gateway_id = self._model_config()
+        payload = telemetry.build_chat_trace(
+            request_id=request_id,
+            intent=intent,
+            outcome=ai_call["outcome"],
+            model=model_id,
+            gateway=gateway_id,
+            env=config["env"],
+            version=config["version"],
+            usage=ai_call["usage"],
+            started_ns=started_ns,
+            duration_ns=time.time_ns() - started_ns,
+            ai_started_ns=ai_call["started_ns"],
+            ai_duration_ns=ai_call["duration_ns"],
+        )
+        body = telemetry.body(payload)  # validates; refused = never sent
+        self.ctx.waitUntil(self._post_telemetry(config, body))
+
+    async def _post_telemetry(self, config, body):
+        """POST one validated payload to the LLM Obs intake. Runs detached
+        from the user request; every failure is swallowed into a log line
+        naming the status or exception type only."""
+        try:
+            response = await outbound_fetch(
+                telemetry.intake_url(config),
+                method="POST",
+                headers={
+                    "DD-API-KEY": config["api_key"],
+                    "Content-Type": "application/json",
+                },
+                body=body,
+            )
+            if response.status >= 300:
+                print(f"telemetry: LLM Obs intake returned HTTP {response.status}")
+        except Exception as exc:
+            print(f"telemetry: LLM Obs intake unreachable ({type(exc).__name__})")
+
     async def _narrate(self, gathered):
         """Answer from the gathered evidence. Critical facts (dates,
         estimates, statuses, counts) are ALWAYS the deterministic
@@ -1111,7 +1202,12 @@ class Default(WorkerEntrypoint):
         Gateway), when the binding exists, contributes only surrounding
         explanation appended under the facts. The explanation is validated
         (consistency filter plus: no dates, no numbers) and dropped on
-        failure, leaving the facts alone."""
+        failure, leaving the facts alone.
+
+        Returns (answer, meta, ai_call). ai_call is None when no Workers AI
+        call was attempted, else the metadata-only facts the telemetry
+        trace is built from (RC1-714): outcome enum, timing, and the usage
+        counts - never prompt or response content."""
         model_id, gateway_id = self._model_config()
         facts = chat.render_deterministic(gathered)
         if not hasattr(self.env, "AI"):
@@ -1125,7 +1221,17 @@ class Default(WorkerEntrypoint):
                     " explanation was verified 2026-12-02 under the"
                     " canonical config (ADR-001)."
                 ),
+            }, None
+        ai_started_ns = time.time_ns()
+
+        def ai_call(outcome, usage=None):
+            return {
+                "outcome": outcome,
+                "usage": usage,
+                "started_ns": ai_started_ns,
+                "duration_ns": time.time_ns() - ai_started_ns,
             }
+
         try:
             result = to_py(
                 await self.env.AI.run(
@@ -1147,20 +1253,25 @@ class Default(WorkerEntrypoint):
                 "model": model_id,
                 "gateway": gateway_id,
                 "fallback_reason": f"Workers AI call failed: {exc}",
-            }
+            }, ai_call("fallback_ai_error")
+        usage = result.get("usage") if isinstance(result, dict) else None
+        usage = usage if isinstance(usage, dict) else None
         text = result.get("response") if isinstance(result, dict) else None
         ok, detail = chat.validate_explanation(text, gathered)
         if not ok:
+            # The call itself succeeded (tokens were spent), so usage rides.
             return facts, {
                 "narrator": "deterministic",
                 "model": model_id,
                 "gateway": gateway_id,
                 "fallback_reason": f"model explanation rejected: {detail}",
-            }
+            }, ai_call("fallback_validator_rejected", usage)
         meta = {"narrator": "workers-ai", "model": model_id, "gateway": gateway_id}
-        if isinstance(result, dict) and isinstance(result.get("usage"), dict):
-            meta["usage"] = result["usage"]
-        return chat.compose_answer(gathered, text), meta
+        if usage is not None:
+            meta["usage"] = usage
+        return chat.compose_answer(gathered, text), meta, ai_call(
+            "narrated", usage
+        )
 
     async def _chat(self, request):
         """Surface-agnostic chat turn (PRD: web now, Slack later).
@@ -1180,6 +1291,11 @@ class Default(WorkerEntrypoint):
         actor, token, denied = self._gate(request, "program_read")
         if denied:
             return denied
+        # Correlation id for this turn (RC1-714): returned in the response's
+        # model metadata and tagged on the telemetry trace, so a visible
+        # answer and its LLM Obs trace point at each other.
+        request_id = telemetry.new_request_id()
+        started_ns = time.time_ns()
         body = await self._json_body(request)
         gathered_rpc = to_py(
             await self._do_stub().chat_gather(
@@ -1238,8 +1354,21 @@ class Default(WorkerEntrypoint):
         ]:
             answer = chat.render_deterministic(gathered)
             model_meta = {"narrator": "deterministic", "model": None, "gateway": None}
+            ai_call = None
         else:
-            answer, model_meta = await self._narrate(gathered)
+            answer, model_meta, ai_call = await self._narrate(gathered)
+        model_meta["request_id"] = request_id
+
+        # Telemetry (RC1-714): one LLM Obs trace per Workers AI call, posted
+        # after the response via ctx.waitUntil. Wrapped whole: no telemetry
+        # failure may fail the chat turn.
+        if ai_call is not None:
+            try:
+                self._emit_chat_telemetry(
+                    request_id, gathered["intent"], ai_call, started_ns
+                )
+            except Exception as exc:
+                print(f"telemetry: emission skipped ({type(exc).__name__})")
 
         return Response.json(
             {

@@ -32,9 +32,15 @@
   ],
   "ai": { "binding": "AI" },
   // Narration model + AI Gateway ids (RC1-708): configuration, not code.
+  // DD_SITE/DD_ENV (RC1-714): Datadog intake site and env tag for the
+  // deployed Worker; .dev.vars overrides DD_ENV to "dev" locally. Telemetry
+  // stays off entirely until DD_API_KEY is set (.dev.vars locally, a
+  // Wrangler secret only with deploy authorization).
   "vars": {
     "LLAMA_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "AI_GATEWAY_ID": "program-copilot"
+    "AI_GATEWAY_ID": "program-copilot",
+    "DD_SITE": "datadoghq.com",
+    "DD_ENV": "prod"
   },
   "assets": {
     "directory": "web/dist",

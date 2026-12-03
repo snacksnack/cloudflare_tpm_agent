@@ -30,7 +30,9 @@
   // Narration model + AI Gateway ids (RC1-708): configuration, not code.
   "vars": {
     "LLAMA_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "AI_GATEWAY_ID": "program-copilot"
+    "AI_GATEWAY_ID": "program-copilot",
+    "DD_SITE": "datadoghq.com",
+    "DD_ENV": "prod"
   },
   "assets": {
     "directory": "web/dist",
