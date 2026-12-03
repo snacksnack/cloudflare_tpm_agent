@@ -448,3 +448,9 @@ Clarified the difference between the Worker-only design (as then decided) and th
 > Ok. I set up the app in the Okta admin UI and logged in as myself with positive results. I also merged pr #14.
 
 *Outcome:* RC1-716 complete. The one outstanding item - the live Okta tenant walkthrough - passed: the Program Copilot OIDC app now exists in the tenant (created by the owner in the Okta admin UI; the assistant never touches the tenant) and a real end-to-end login against live Okta succeeded in local dev, exactly as the mock-IdP verification predicted, with no code change needed. Post-merge cleanup: main synced, story branch deleted, CI on main verified green, RC1-716 moved to Done. README and ADR-003 updated on a small docs branch to stop claiming the live walkthrough is outstanding (PR follows); this entry rides on that branch.
+
+### 62. Session close
+
+> i'll close this session.
+
+*Outcome:* Session ends with RC1-716 Done: Okta OIDC in the Worker (PKCE flow, WebCrypto-verified ID tokens, groups-to-roles, Okta sub as audit identity, demo mode local-only with fail-closed defaults, origin-evidence CSRF), PR #14 merged after two review rounds (supported crypto; CSRF coverage for missing headers and same-site-cross-origin), and the live Okta tenant walkthrough passed with no code change. Docs follow-up PR #15 (this branch) awaits merge. Open threads: RC1-714/715 observability, RC1-717 Cloudflare Access (deploy-gated), RC1-712/713 post-submission.
