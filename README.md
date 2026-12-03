@@ -267,12 +267,11 @@ Non-secret configuration is wrangler `vars`: `LLAMA_MODEL` and
   block and the evidence panel are the authoritative view. The validator
   itself is unchanged — the explanation check runs it first and adds
   stricter rules on top.
-- **The live Okta tenant walkthrough is outstanding.** The OIDC flow
-  (RC1-716) is fully implemented and verified end to end against a labeled
-  mock IdP plus a mocked-token pytest matrix, but the Program Copilot app
-  does not exist in the Okta tenant yet (an admin-gated account change),
-  so no login against live Okta has run. Until the tenant app is
-  configured, local dev runs in the clearly-flagged demo mode - which is
+- **Okta sign-in is verified against the live tenant** (2026-12-02): the
+  owner created the Program Copilot app in the Okta admin UI and completed
+  a real end-to-end login in local dev, matching the earlier mock-IdP and
+  mocked-token verification with no code change. Reviewers without the
+  tenant's secrets still get the clearly-flagged demo mode, which is
   local-only and fails closed everywhere else.
 - **Local dev only.** Deployment and the Datadog synthetic are gated on
   explicit authorization. The Cloudflare Access edge layer (RC1-717) is
