@@ -96,6 +96,14 @@ MAX_MESSAGE_CHARS = 2000
 MAX_CONVERSATION_TURNS = 20
 MAX_SEARCH_CANDIDATES = 5
 
+# Shape and size caps on the client-echoed conversation (RC1-730). The
+# Worker already bounds the raw request body in bytes; these bound the
+# parsed structure before any of it is walked or stored in context.
+MAX_CONVERSATION_RAW_TURNS = 100
+MAX_TURN_CONTENT_CHARS = 8000
+MAX_CONTEXT_ENTITIES = 50
+MAX_ENTITY_KEY_CHARS = 64
+
 INTENTS = (
     "program_status",   # C1 (program-wide)
     "entity_status",    # C1 (epic/story/milestone/sprint/member)
@@ -110,6 +118,7 @@ INTENTS = (
     "forecast",         # C10
     "status_report",    # C11
     "mutation",         # a direct edit request: refused or redirected
+    "unsupported",      # clearly off-domain (RC1-730): refused outright
     "unknown",
 )
 
@@ -159,6 +168,21 @@ _MONTHS = {
 
 _KEY_RE = re.compile(r"\b(pc-\d+)\b", re.IGNORECASE)
 _CITATION_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_.-]*)\]")
+
+# Clearly off-domain requests (RC1-730): creative writing, code, and other
+# non-program content. Routed to a deterministic refusal BEFORE reference
+# resolution, so "write a poem about PC-23" never becomes model-eligible
+# just because PC-23 exists. The vocabulary is deliberately conservative -
+# only words no supported paraphrase uses ("story", "report", "forecast"
+# stay program vocabulary) - and resource limits remain authoritative for
+# whatever this list misses.
+_UNSUPPORTED_RE = re.compile(
+    r"\b(poem|poems|poetry|haiku|limerick|sonnet|rhymes?|lyrics?|jokes?"
+    r"|songs?|novel|fairy ?tale|screenplay|essay|tweet|blog post"
+    r"|linkedin post|recipe|horoscope|weather|translate|meaning of life)\b"
+    r"|\bwrite (?:me )?(?:a |an |some )?(?:python|javascript|typescript"
+    r"|sql|code|function|script|program|regex)\b"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +392,8 @@ def route_intent(message):
     entity or refuses - it never silently lands on a different capability.
     """
     m = _norm(message)
+    if _UNSUPPORTED_RE.search(m):
+        return "unsupported"
     if re.search(
         r"\b(status report|exec status|weekly (status|summary|report)"
         r"|draft .*status|summar(y|ize).*\bweek|exec (summary|update))\b", m
@@ -600,7 +626,10 @@ def _collect_citations(evidence, known_ids):
 
 def _schedule(db, as_of):
     inputs = schedule_adapter.engine_inputs_from_db(db, as_of)
-    return scheduler.schedule_program(inputs)
+    try:
+        return scheduler.schedule_program(inputs)
+    except scheduler.SchedulingSpanError as exc:
+        raise change_control.Invalid(str(exc))
 
 
 def _program_overview(db):
@@ -769,7 +798,43 @@ def gather(db, message, conversation=None, as_of=None, page_context=None):
         )
     if conversation is not None and not isinstance(conversation, list):
         raise change_control.Invalid("conversation must be a list of turns")
+    if conversation is not None and len(conversation) > MAX_CONVERSATION_RAW_TURNS:
+        raise change_control.Invalid(
+            f"conversation too long (max {MAX_CONVERSATION_RAW_TURNS} turns)"
+        )
     conversation = (conversation or [])[-MAX_CONVERSATION_TURNS:]
+    for turn in conversation:
+        if not isinstance(turn, dict):
+            raise change_control.Invalid("each conversation turn must be an object")
+        content = turn.get("content")
+        if content is not None and (
+            not isinstance(content, str) or len(content) > MAX_TURN_CONTENT_CHARS
+        ):
+            raise change_control.Invalid(
+                "turn content must be a string of at most"
+                f" {MAX_TURN_CONTENT_CHARS} characters"
+            )
+        context = turn.get("context")
+        if context is not None:
+            if not isinstance(context, dict):
+                raise change_control.Invalid("turn context must be an object")
+            entities = context.get("entities")
+            # Non-string junk in the echoed context stays tolerated (it is
+            # filtered during revalidation, pinned by tests); only SIZE is
+            # rejected here.
+            if entities is not None and (
+                not isinstance(entities, list)
+                or len(entities) > MAX_CONTEXT_ENTITIES
+                or any(
+                    isinstance(e, str) and len(e) > MAX_ENTITY_KEY_CHARS
+                    for e in entities
+                )
+            ):
+                raise change_control.Invalid(
+                    "context entities must be a list of at most"
+                    f" {MAX_CONTEXT_ENTITIES} keys of at most"
+                    f" {MAX_ENTITY_KEY_CHARS} characters"
+                )
     if page_context is not None and not isinstance(page_context, dict):
         raise change_control.Invalid("page_context must be an object")
     # The on-screen record is untrusted client context: it counts only if
@@ -790,6 +855,24 @@ def gather(db, message, conversation=None, as_of=None, page_context=None):
         return _result(intent_, message, as_of_date, revision, known_ids, **kwargs)
 
     # --- intents that need no specific entity ------------------------------
+    if intent == "unsupported":
+        # Deterministic refusal with no evidence and no citations, so the
+        # turn is never model-eligible - no LLM classifier involved, and no
+        # inference allowance is spent (RC1-730).
+        return result(
+            intent,
+            refusal={
+                "reason": (
+                    "That request is outside this copilot's scope. I answer"
+                    " questions about this program's status, schedule,"
+                    " dependencies, risks, and history, and I can model"
+                    " schedule changes as what-ifs and proposals. I don't"
+                    " produce creative writing, code, translations, or"
+                    " other off-topic content - including about a real"
+                    " ticket."
+                )
+            },
+        )
     if intent == "program_status" or (
         intent in ("entity_status", "lookup", "unknown")
         and re.search(r"\bprogram\b|\boverall\b|\beverything\b", _norm(message))

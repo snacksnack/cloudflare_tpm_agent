@@ -129,6 +129,27 @@ proposals bind them - resolved to absolute old -> new mutations - to the
 exact state revision their impact was computed against (see
 `docs/adr/002-change-control.md`).
 
+## Input bounds (RC1-730)
+
+Validated before any loop or allocation, on chat and direct
+what-if/scenario/proposal paths alike; violations are controlled 400s:
+
+- **Dates** (`as_of`, target dates, `not_before`): `2000-01-01` through
+  `2100-12-31` (`change_control.DATE_MIN`/`DATE_MAX`; values are
+  normalized to `YYYY-MM-DD`).
+- **Effort**: at most 1,300 working days (`MAX_WORKING_DAYS`, five
+  260-working-day years) for `finish_delays[...].working_days`, and
+  624,000 minutes (`MAX_EFFORT_MINUTES`) for `added_effort_minutes` and
+  `remaining_overrides`.
+- **Scheduling span**: the simulation walks the calendar day by day from
+  `as_of` to the capacity horizon, so `scheduler.schedule_program` raises
+  `SchedulingSpanError` (mapped to 400) when that span exceeds
+  `MAX_SCHEDULING_SPAN_DAYS` (3,660 days) rather than iterating it. An
+  `as_of` *after* the horizon simply yields no simulated capacity, as
+  before.
+
+The seeded program and every documented demo sit well inside these bounds.
+
 ## Unknowns and forecast quality
 
 - Missing estimates are never silently treated as zero. Results carry
