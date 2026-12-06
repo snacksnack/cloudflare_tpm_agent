@@ -755,14 +755,23 @@ def history(
     since=None,
     until=None,
     limit=100,
+    entity_keys=None,
 ):
     """History events, newest first. since/until filter occurred_at (ISO
-    prefixes compare correctly against the stored UTC timestamps)."""
+    prefixes compare correctly against the stored UTC timestamps).
+    entity_keys restricts to a set of entities (a sprint's stories)."""
     where = []
     params = []
     if entity_key:
         where.append("h.entity_key = ?")
         params.append(entity_key)
+    if entity_keys is not None:
+        if not entity_keys:
+            return []
+        where.append(
+            "h.entity_key IN (" + ", ".join("?" for _ in entity_keys) + ")"
+        )
+        params.extend(entity_keys)
     if event_type:
         where.append("h.event_type = ?")
         params.append(event_type)

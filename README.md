@@ -61,7 +61,12 @@ is byte-identical; its SHA-256 digest is stored with the data and verified by
 tests) and includes deliberate imperfections — unestimated stories, a stale
 in-progress story, an overloaded assignee — so risk surfacing has something
 real to find. Its three milestones land in three different states: Telemetry
-GA on track, Compliance Audit late, March Launch unknown. Re-run `scripts/seed.py` any time to reset to the same state
+GA on track, Compliance Audit late, March Launch unknown. Its history has
+real changes to ask about: mid-sprint re-estimates (PC-26, PC-42), a due-date
+slip (PC-23), review rework (PC-21), and an unplanned hotfix pulled into the
+running sprint (PC-43). Ask *"What changed this sprint?"* or *"What changed
+on PC-26?"* (a single record returns its whole history; the program as a
+whole defaults to the last week). Re-run `scripts/seed.py` any time to reset to the same state
 (`--reset` clears instead).
 
 ## Walkthrough: question → slip → diff → proposal → approval

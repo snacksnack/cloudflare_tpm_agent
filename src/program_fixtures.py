@@ -188,6 +188,11 @@ STORIES = [
         "assignee": "dev",
         "original_assignee": "elena",  # reassigned mid-build; see history
         "estimate": 8,
+        "initial_estimate": 5,  # grew mid-build when DLQ replay landed in scope
+        "changes": [
+            {"offset": -18, "event_type": "estimate_changed", "field": "estimate_days",
+             "old": "5", "new": "8", "actor": "dev"},
+        ],
         "priority": "P0",
         "labels": ["telemetry", "ingest", "pipeline"],
         "sprint": -1,
@@ -275,6 +280,9 @@ STORIES = [
         "status": "in_review",
         "assignee": "priya",
         "estimate": 3,
+        # Review rework: Marcus sends it back once, Priya resubmits.
+        "dates": {"started": -8, "review": -7, "returned": -6, "rereview": -1},
+        "reviewer": "marcus",
         "priority": "P2",
         "labels": ["rate-limiting", "api"],
         "sprint": 0,
@@ -300,6 +308,10 @@ STORIES = [
         "status": "in_progress",
         "assignee": "marcus",
         "estimate": 5,
+        "changes": [  # P0 first targeted for Monday, slipped to sprint end
+            {"offset": -6, "event_type": "due_date_changed", "field": "due_date",
+             "old": "2026-11-30", "new": "2026-12-04", "actor": "marcus"},
+        ],
         "priority": "P0",
         "labels": ["rate-limiting", "ingest", "adaptive"],
         "sprint": 0,
@@ -338,6 +350,11 @@ STORIES = [
         "status": "in_progress",
         "assignee": "marcus",
         "estimate": 5,
+        "initial_estimate": 3,  # re-estimated mid-sprint: the overload's cause
+        "changes": [
+            {"offset": -1, "event_type": "estimate_changed", "field": "estimate_days",
+             "old": "3", "new": "5", "actor": "marcus"},
+        ],
         "priority": "P0",
         "labels": ["alerting", "engine"],
         "sprint": 0,
@@ -534,9 +551,30 @@ STORIES = [
         "status": "backlog",
         "assignee": "jonah",
         "estimate": 3,
+        "initial_estimate": 2,
+        "changes": [
+            {"offset": -1, "event_type": "estimate_changed", "field": "estimate_days",
+             "old": "2", "new": "3", "actor": "jonah"},
+        ],
         "priority": "P2",
         "labels": ["compliance", "validation"],
         "sprint": None,
+    },
+    # --- Unplanned work (RC1-735): appended so earlier keys never shift ---
+    {
+        "epic": "PC-1",
+        "title": "Hotfix: ingest gateway rejects batches over 1 MB",
+        "description": "Agents on the newest firmware batch more aggressively and "
+        "the gateway's request limit rejects their uploads; raise the limit "
+        "and split oversize batches instead of dropping them.",
+        "status": "done",
+        "assignee": "jonah",
+        "estimate": 1,
+        "priority": "P1",
+        "labels": ["telemetry", "ingest", "hotfix"],
+        "sprint": 0,
+        "unplanned": True,
+        "dates": {"created": -7, "started": -7, "review": -6, "done": -1},
     },
 ]
 
@@ -637,6 +675,12 @@ def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_don
         s_start = s_end = None
         due_date = None
 
+    # Hand-picked dates (RC1-735), as day offsets from the reference date.
+    # They replace the generated day for that step; never random.
+    dates = {k: reference + timedelta(days=v) for k, v in spec.get("dates", {}).items()}
+    if "created" in dates:
+        created_day = dates["created"]
+
     actor_for_work = spec["assignee"] or epic_owner
     clock = _Clock(rng)
     created_at = clock.at(created_day)
@@ -651,20 +695,52 @@ def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_don
             "occurred_at": created_at,
         }
     )
+    if spec.get("unplanned"):
+        # Unplanned work pulled into the running sprint the day it was filed.
+        events.append(
+            {
+                "entity_key": key,
+                "event_type": "sprint_changed",
+                "field": "sprint_id",
+                "old_value": None,
+                "new_value": sprint_id,
+                "actor": "sofia",
+                "occurred_at": clock.at(created_day),
+            }
+        )
 
     original_assignee = spec.get("original_assignee")
+    first_estimate = spec.get("initial_estimate", spec["estimate"])
 
-    if spec["estimate"] is not None:
+    def emit_changes():
+        # Hand-picked mid-flight changes (re-estimates, due-date slips),
+        # emitted in date order at the point in the story's life they fall.
+        for change in spec.get("changes", []):
+            events.append(
+                {
+                    "entity_key": key,
+                    "event_type": change["event_type"],
+                    "field": change["field"],
+                    "old_value": change["old"],
+                    "new_value": change["new"],
+                    "actor": change["actor"],
+                    "occurred_at": clock.at(reference + timedelta(days=change["offset"])),
+                }
+            )
+
+    if first_estimate is not None:
         events.append(
             {
                 "entity_key": key,
                 "event_type": "estimate_changed",
                 "field": "estimate_days",
                 "old_value": None,
-                "new_value": str(spec["estimate"]),
+                "new_value": str(first_estimate),
                 "actor": actor_for_work,
                 "occurred_at": clock.at(
-                    min(
+                    created_day  # hand-dated stories are sized when filed
+                    if "created" in dates
+                    else min(
                         created_day + timedelta(days=rng.randint(0, 2)),
                         reference - timedelta(days=1),
                     )
@@ -676,8 +752,12 @@ def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_don
     completed_at = None
     status = spec["status"]
 
-    if status != "backlog":
-        if "stale" in flags:
+    if status == "backlog":
+        emit_changes()
+    else:
+        if "started" in dates:
+            started_day = dates["started"]
+        elif "stale" in flags:
             # Seeded imperfection: started weeks ago, no activity since.
             started_day = reference - timedelta(days=25)
         else:
@@ -710,16 +790,23 @@ def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_don
                     "occurred_at": clock.at(started_day + timedelta(days=2)),
                 }
             )
+        emit_changes()
 
         if status == "done":
-            effort = spec["estimate"] if spec["estimate"] is not None else 3
-            span = max(1, round(effort * rng.uniform(0.8, 1.3)))
-            completed_day = started_day + timedelta(days=span)
-            latest = min(s_end, reference - timedelta(days=1))
-            if completed_day > latest:
-                completed_day = latest
-            completed_day = max(completed_day, started_day + timedelta(days=1))
-            review_day = max(started_day + timedelta(days=1), completed_day - timedelta(days=1))
+            if "done" in dates:
+                completed_day = dates["done"]
+                review_day = dates["review"]
+            else:
+                effort = spec["estimate"] if spec["estimate"] is not None else 3
+                span = max(1, round(effort * rng.uniform(0.8, 1.3)))
+                completed_day = started_day + timedelta(days=span)
+                latest = min(s_end, reference - timedelta(days=1))
+                if completed_day > latest:
+                    completed_day = latest
+                completed_day = max(completed_day, started_day + timedelta(days=1))
+                review_day = max(
+                    started_day + timedelta(days=1), completed_day - timedelta(days=1)
+                )
             events.append(
                 {
                     "entity_key": key,
@@ -758,6 +845,24 @@ def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_don
                         "new_value": f"sprint-{idx}",
                         "actor": "sofia",
                         "occurred_at": clock.at(rollover),
+                    }
+                )
+        elif status == "in_review" and "returned" in dates:
+            # Review rework: sent back once by the reviewer, then resubmitted.
+            for day, old, new, actor in (
+                (dates["review"], "in_progress", "in_review", actor_for_work),
+                (dates["returned"], "in_review", "in_progress", spec["reviewer"]),
+                (dates["rereview"], "in_progress", "in_review", actor_for_work),
+            ):
+                events.append(
+                    {
+                        "entity_key": key,
+                        "event_type": "status_changed",
+                        "field": "status",
+                        "old_value": old,
+                        "new_value": new,
+                        "actor": actor,
+                        "occurred_at": clock.at(day),
                     }
                 )
         elif status == "in_review":
