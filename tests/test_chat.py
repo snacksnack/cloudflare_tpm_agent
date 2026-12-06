@@ -104,7 +104,7 @@ def test_c1_epic_status(db):
     assert result["intent"] == "entity_status"
     assert grounded(result)
     assert "PC-1" in result["citation_ids"]
-    assert result["evidence"]["rollup"]["stories_total"] == 9
+    assert result["evidence"]["rollup"]["stories_total"] == 10
     assert_renders_and_validates(result)
 
 
@@ -222,6 +222,39 @@ def test_c7_history_last_week(db):
     assert len(result["evidence"]["events"]) > 0
     assert grounded(result)
     assert_renders_and_validates(result)
+
+
+def test_c7_history_of_one_story_is_its_whole_history(db):
+    result = chat.gather(db, "What changed on PC-26?")
+    assert result["intent"] == "history"
+    assert result["evidence"]["since"] is None
+    changes = [
+        (e["event_type"], e["old_value"], e["new_value"])
+        for e in result["evidence"]["events"]
+    ]
+    assert ("estimate_changed", "3", "5") in changes
+    assert grounded(result)
+    assert_renders_and_validates(result)
+
+
+def test_c7_history_of_a_sprint(db):
+    for question in ("What changed in sprint 23?", "What changed this sprint?"):
+        result = chat.gather(db, question)
+        assert result["intent"] == "history"
+        ev = result["evidence"]
+        assert ev["sprint_id"] == "sprint-23"
+        assert ev["since"] == "2026-11-23"
+        keys = {e["entity_key"] for e in ev["events"]}
+        assert {"PC-21", "PC-23", "PC-26", "PC-43"} <= keys
+        assert "PC-14" not in keys  # sprint-22 work stays out
+        assert grounded(result)
+        assert_renders_and_validates(result)
+
+
+def test_c7_explicit_window_still_applies_to_one_story(db):
+    result = chat.gather(db, "What changed on PC-14 last week?")
+    assert result["evidence"]["since"] == "2026-11-24"
+    assert result["evidence"]["events"] == []
 
 
 def test_c8_critical_path_and_slack(db):

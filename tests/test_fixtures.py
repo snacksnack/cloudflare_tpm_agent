@@ -11,7 +11,7 @@ REF = date.fromisoformat(pf.DEFAULT_REFERENCE_DATE)
 # Golden digest of the default fixture. Any intentional catalog or generator
 # change moves it (update via `python src/program_fixtures.py --digest`);
 # an unintentional move means determinism broke.
-GOLDEN_DIGEST = "37cc7e5ddc208536bc0723ab5e5c7130ed830511ab1c04d45e24221b657c4050"
+GOLDEN_DIGEST = "29393341a2973bf1d9c0f1cf0d608c39ceeb816e72ab607a750072e7b9c462cc"
 
 
 def fixture():
@@ -83,7 +83,7 @@ def test_fixture_numbers_are_rpc_stable():
 def test_catalog_shape():
     fx = fixture()
     assert len(fx["epics"]) == 5
-    assert len(fx["stories"]) == 33
+    assert len(fx["stories"]) == 34
     assert len(fx["team"]) == 6
     assert len(fx["sprints"]) == 11
     assert len(fx["milestones"]) == 3
@@ -225,6 +225,61 @@ def test_work_never_starts_before_a_finished_blocker():
         blocker, blocked = by_key[d["blocker_key"]], by_key[d["blocked_key"]]
         if blocked["started_at"] and blocker["completed_at"]:
             assert blocked["started_at"] > blocker["completed_at"], d
+
+
+def test_history_values_agree_with_story_fields():
+    # Every field's change chain is continuous, and its last value is the
+    # story's current value: the history replays to the stored record.
+    fx = fixture()
+    by_key = stories_by_key(fx)
+    fields = {
+        "status": "status",
+        "estimate_days": "estimate_days",
+        "due_date": "due_date",
+        "assignee": "assignee",
+        "sprint_id": "sprint_id",
+    }
+    for key, story in by_key.items():
+        events = sorted(
+            (e for e in fx["history"] if e["entity_key"] == key), key=lambda e: e["id"]
+        )
+        for field, story_field in fields.items():
+            chain = [e for e in events if e["field"] == field]
+            for a, b in zip(chain, chain[1:]):
+                assert a["new_value"] == b["old_value"], (key, field)
+            if chain:
+                assert str(chain[-1]["new_value"]) == str(story[story_field]), (key, field)
+
+
+def test_hand_picked_changes_seeded():
+    # RC1-735: "what changed?" has real material - re-estimates, a due-date
+    # slip, review rework, and unplanned work joining the running sprint.
+    fx = fixture()
+    h = fx["history"]
+
+    def of(key, event_type):
+        return [
+            (e["old_value"], e["new_value"])
+            for e in sorted(h, key=lambda e: e["id"])
+            if e["entity_key"] == key and e["event_type"] == event_type
+        ]
+
+    assert of("PC-26", "estimate_changed") == [(None, "3"), ("3", "5")]
+    assert of("PC-14", "estimate_changed") == [(None, "5"), ("5", "8")]
+    assert of("PC-42", "estimate_changed") == [(None, "2"), ("2", "3")]
+    assert of("PC-23", "due_date_changed") == [("2026-11-30", "2026-12-04")]
+    assert of("PC-21", "status_changed") == [
+        ("backlog", "in_progress"),
+        ("in_progress", "in_review"),
+        ("in_review", "in_progress"),
+        ("in_progress", "in_review"),
+    ]
+    current = fx["sprints"][3]
+    assert current["id"] == fx["meta"]["current_sprint_id"]
+    unplanned = stories_by_key(fx)["PC-43"]
+    assert unplanned["sprint_id"] == current["id"]
+    assert unplanned["created_at"][:10] > current["starts_on"]
+    assert of("PC-43", "sprint_changed") == [(None, current["id"])]
 
 
 def test_story_timestamps_ordered():

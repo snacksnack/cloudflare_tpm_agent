@@ -164,7 +164,7 @@ def test_adapter_and_engine_are_deterministic(db):
 def test_full_fixture_forecast_shape(inputs):
     result = scheduler.schedule_program(inputs)
     assert result["cycles"] == []
-    assert len(result["items"]) == 33
+    assert len(result["items"]) == 34
 
     # In-progress fixtures carry no explicit remaining effort, so their
     # forecasts are honestly incomplete rather than silently guessed.

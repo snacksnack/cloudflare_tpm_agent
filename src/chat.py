@@ -337,6 +337,10 @@ def _resolve_references(db, message, conversation, page_entity=None):
         first = name.split()[0]
         if name in normalized or re.search(rf"\b{re.escape(first)}\b", normalized):
             named.append(row["id"])
+    for row in db.exec("SELECT id FROM sprints"):
+        number = row["id"].split("-")[-1]
+        if re.search(rf"\bsprint[ -]?{re.escape(number)}\b", normalized):
+            named.append(row["id"])
     for row in db.exec("SELECT key, name FROM epics"):
         if row["name"].lower() in normalized:
             named.append(row["key"])
@@ -1044,7 +1048,7 @@ def gather(db, message, conversation=None, as_of=None, page_context=None):
 
     if intent == "history":
         m = _norm(message)
-        window = 7
+        window = None  # None = no explicit window in the question
         days_match = re.search(r"last (\d+|" + "|".join(_NUMBER_WORDS) + r") days", m)
         if days_match:
             window = _parse_count(days_match.group(1)) or 7
@@ -1052,12 +1056,52 @@ def gather(db, message, conversation=None, as_of=None, page_context=None):
             window = 1
         elif "month" in m:
             window = 30
-        since = (date.fromisoformat(as_of_date) - timedelta(days=window)).isoformat()
+        elif "week" in m:
+            window = 7
+        as_of = date.fromisoformat(as_of_date)
         entity_key = keys[0] if keys else None
-        events = program_store.history(
-            db, entity_key=entity_key, since=since, limit=100
-        )
-        evidence = {"since": since, "entity_key": entity_key, "events": events}
+        sprint = None
+        if entity_key and entity_key.startswith("sprint-"):
+            sprint = db.exec("SELECT * FROM sprints WHERE id = ?", entity_key)[0]
+        elif not keys and re.search(r"\b(this|current|the) sprint\b", m):
+            rows = db.exec(
+                "SELECT * FROM sprints WHERE starts_on <= ? AND ends_on >= ?",
+                as_of_date, as_of_date,
+            )
+            sprint = rows[0] if rows else None
+        if sprint is not None:
+            # A sprint's history is its stories' events since it started
+            # (carryover and unplanned additions included).
+            story_keys = [
+                r["key"] for r in db.exec(
+                    "SELECT key FROM stories WHERE sprint_id = ? ORDER BY key",
+                    sprint["id"],
+                )
+            ]
+            since = (
+                (as_of - timedelta(days=window)).isoformat()
+                if window is not None else sprint["starts_on"]
+            )
+            events = program_store.history(
+                db, entity_keys=story_keys, since=since, limit=100
+            )
+            evidence = {
+                "since": since, "entity_key": None, "sprint_id": sprint["id"],
+                "events": events,
+            }
+        else:
+            # One record with no stated window: its whole history. The
+            # program as a whole defaults to the last week.
+            if window is None and entity_key is None:
+                window = 7
+            since = (
+                (as_of - timedelta(days=window)).isoformat()
+                if window is not None else None
+            )
+            events = program_store.history(
+                db, entity_key=entity_key, since=since, limit=100
+            )
+            evidence = {"since": since, "entity_key": entity_key, "events": events}
         return result(
             intent, evidence=evidence, entities=keys,
             guidance="Recount what changed, when, and by whom; cite entity keys.",
@@ -1579,7 +1623,10 @@ def render_deterministic(gathered):
             lines.append("No proposal was created.")
     elif intent == "history":
         if not ev["events"]:
-            lines.append(f"No recorded changes since {ev['since']}.")
+            lines.append(
+                f"No recorded changes since {ev['since']}." if ev["since"]
+                else "No recorded changes."
+            )
         for event in ev["events"][:15]:
             lines.append(
                 f"[{event['entity_key']}] {event['event_type']}"
