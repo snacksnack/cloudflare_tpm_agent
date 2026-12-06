@@ -180,7 +180,6 @@ requests under the default 1-per-user concurrency cap produced one
 narrated 200 and one 429 (`Retry-After: 5`) live; a sequential turn
 immediately after narrated again, proving the slot was released.
 
-**Outstanding:** the deployed Worker runs pre-RC1-730 code until the next
-authorized deploy, so production enforcement is implemented and
-locally verified, not yet live-verified; no production load testing by
-design (ticket guardrail).
+**Outstanding:** deployed to production on 2026-12-06 (main at `448600d`);
+production enforcement is implemented and locally verified, not yet
+live-verified; no production load testing by design (ticket guardrail).
