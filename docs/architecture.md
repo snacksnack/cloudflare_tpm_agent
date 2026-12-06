@@ -248,12 +248,12 @@ APPROVER=$(curl -s -X POST localhost:8787/api/auth/login \
 # planner: evaluate, persist, propose
 curl -s -X POST localhost:8787/api/whatif -H "Authorization: Bearer $PLANNER" \
   -H 'Content-Type: application/json' \
-  -d '{"changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+  -d '{"changes": {"remaining_overrides": {"PC-39": 480}}}'
 curl -s -X POST localhost:8787/api/scenarios -H "Authorization: Bearer $PLANNER" \
   -H 'Content-Type: application/json' \
-  -d '{"name": "PC-23 slips", "changes": {"finish_delays": {"PC-23": {"working_days": 10}}}}'
+  -d '{"name": "PC-39 re-scoped", "changes": {"remaining_overrides": {"PC-39": 480}}}'
 curl -s -X POST localhost:8787/api/proposals -H "Authorization: Bearer $PLANNER" \
-  -H 'Content-Type: application/json' -d '{"title": "Accept the slip", "scenario_id": "SCN-1"}'
+  -H 'Content-Type: application/json' -d '{"title": "Accept the re-scope", "scenario_id": "SCN-1"}'
 
 # approver: apply (a viewer or planner attempting this gets a 403)
 curl -s -X POST localhost:8787/api/proposals/PRP-1/apply -H "Authorization: Bearer $APPROVER"

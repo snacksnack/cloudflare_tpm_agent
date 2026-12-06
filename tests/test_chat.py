@@ -186,6 +186,24 @@ def test_c5_whatif_two_week_slip_pushes_pc24(db):
     assert_renders_and_validates(result)
 
 
+def test_c5_whatif_demo_rescope_moves_a_milestone(db):
+    # The README walkthrough what-if (RC1-736): fuzzy lookup resolves the
+    # erasure story, and the re-scope flips Compliance Audit from late to
+    # on track - a milestone card visibly moves.
+    question = "If the erasure workflow has 1 day of work left, what moves?"
+    result = chat.gather(db, question)
+    assert result["intent"] == "whatif"
+    assert result["context"]["changes"] == {"remaining_overrides": {"PC-39": 480}}
+    audit = result["evidence"]["diff"]["milestones"]["compliance-audit"]
+    assert audit["slip_days"] == {"baseline": 6, "scenario": -2}
+    assert audit["projected_finish"] == {"baseline": "2027-01-20", "scenario": "2027-01-12"}
+    # Freeing Jonah also pulls March Launch's known-work lower bound in.
+    assert "march-launch" in result["evidence"]["diff"]["milestones"]
+    assert grounded(result)
+    text = assert_renders_and_validates(result)
+    assert "compliance-audit" in text
+
+
 def test_c6_propose_from_prior_whatif_context(db):
     whatif = chat.gather(db, "What if PC-23 slips by two weeks?")
     conversation = [
