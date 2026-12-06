@@ -173,6 +173,14 @@ the full Okta sign-in chain, two-layer logout, and hostname-bypass refusal
 tenant in local dev on 2026-12-02. Account configuration is recorded in
 `scripts/setup_access.py`; its no-flag plan mode supports drift checks.
 
+**Redeployed and re-seeded (2026-12-06):** main at `448600d` (through
+RC1-736) is live, and the production program was re-seeded from the current
+fixtures. The live board shows Telemetry GA on track, Compliance Audit late,
+and March Launch unknown, verified through Okta sign-in; both synthetics
+passed through the deploy and the availability SLO held at 100%. Deploys
+remain manual until RC1-728, and a deploy never changes program data: only
+`scripts/seed.py` does.
+
 The owner verified production chat traces in Datadog after setting the
 Worker's `DD_API_KEY` secret. Both production synthetics are live and
 passing — the anonymous edge check and the authenticated UI + `/api/health`
@@ -202,9 +210,9 @@ allowance was exhausted (no model call), a live 429 when two AI-eligible
 requests ran in parallel under the 1-per-user concurrency cap, and a
 sequential turn succeeding right after - proving the slot was released.
 Evidence in [`docs/adr/006-abuse-limits.md`](docs/adr/006-abuse-limits.md).
-The deployed Worker still runs pre-RC1-730 code until the next authorized
-deploy, so production enforcement is implemented and locally verified, not
-yet live-verified.
+The limits are deployed to production (2026-12-06, main at `448600d`);
+enforcement there is not yet live-verified, by design - no production load
+testing.
 
 **Deterministic facts, model explanation.** Every critical fact in a chat
 answer — dates, estimates, statuses, counts — is rendered
