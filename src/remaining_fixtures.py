@@ -14,8 +14,12 @@ remaining-effort overrides (provenance: owner_report).
 
 Deliberately unreported, so uncertainty handling and C9 risk surfacing stay
 demonstrable on stock data:
-  - PC-16 (stale in-progress story): stale AND unreported - the risk pair.
   - PC-32 (unestimated in-progress story): unknown effort is its identity.
+    It is March Launch's deliberate data gap.
+
+PC-16 (the stale in-progress story) was reported once, when it started, and
+never again: its forecast exists (so Telemetry GA reads on track) while its
+history still shows weeks without activity.
 
 With these reports, Marcus carries no unknown-remaining work, so the PRD's
 flagship what-if ("if PC-23 slips a week, what moves?") forecasts cleanly
@@ -37,15 +41,16 @@ DEFAULT_REFERENCE_DATE = program_fixtures.DEFAULT_REFERENCE_DATE
 # retains its full estimate (per convention, blocked work keeps remaining).
 REPORT_CATALOG = [
     {"story_key": "PC-15", "remaining_minutes": 240, "business_days_ago": 1},
+    {"story_key": "PC-16", "remaining_minutes": 2400, "business_days_ago": 17},
     {"story_key": "PC-21", "remaining_minutes": 240, "business_days_ago": 1},
     {"story_key": "PC-22", "remaining_minutes": 720, "business_days_ago": 2},
     {"story_key": "PC-23", "remaining_minutes": 1440, "business_days_ago": 1},
-    {"story_key": "PC-26", "remaining_minutes": 2400, "business_days_ago": 2},
+    {"story_key": "PC-26", "remaining_minutes": 1680, "business_days_ago": 2},
     {"story_key": "PC-27", "remaining_minutes": 480, "business_days_ago": 3},
     {"story_key": "PC-28", "remaining_minutes": 2400, "business_days_ago": 4},
 ]
 
-UNREPORTED_KEYS = ["PC-16", "PC-32"]
+UNREPORTED_KEYS = ["PC-32"]
 
 
 def _business_days_before(reference, n):

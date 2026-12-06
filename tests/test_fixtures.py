@@ -11,7 +11,7 @@ REF = date.fromisoformat(pf.DEFAULT_REFERENCE_DATE)
 # Golden digest of the default fixture. Any intentional catalog or generator
 # change moves it (update via `python src/program_fixtures.py --digest`);
 # an unintentional move means determinism broke.
-GOLDEN_DIGEST = "e623709c7a7f29b6f15125e7de10ac7d892596b594cdc6629a4e1db784bb37c5"
+GOLDEN_DIGEST = "37cc7e5ddc208536bc0723ab5e5c7130ed830511ab1c04d45e24221b657c4050"
 
 
 def fixture():
@@ -85,7 +85,7 @@ def test_catalog_shape():
     assert len(fx["epics"]) == 5
     assert len(fx["stories"]) == 33
     assert len(fx["team"]) == 6
-    assert len(fx["sprints"]) == 6
+    assert len(fx["sprints"]) == 11
     assert len(fx["milestones"]) == 3
     assert fx["meta"]["seed"] == pf.DEFAULT_SEED
     assert fx["meta"]["reference_date"] == pf.DEFAULT_REFERENCE_DATE
@@ -206,6 +206,27 @@ def test_history_is_plausibly_backdated():
     assert len(recent) >= 5
 
 
+def test_no_weekend_timestamps():
+    fx = fixture()
+    stamps = [e["occurred_at"] for e in fx["history"]] + [
+        s[f] for s in fx["stories"] for f in ("created_at", "started_at", "completed_at")
+        if s[f]
+    ]
+    assert all(date.fromisoformat(t[:10]).weekday() < 5 for t in stamps)
+
+
+def test_work_never_starts_before_a_finished_blocker():
+    # Starting while a blocker is still open is a deliberate, engine-recorded
+    # assumption (PC-27, PC-28); starting before a blocker that later closed
+    # would contradict the dependency graph.
+    fx = fixture()
+    by_key = stories_by_key(fx)
+    for d in fx["dependencies"]:
+        blocker, blocked = by_key[d["blocker_key"]], by_key[d["blocked_key"]]
+        if blocked["started_at"] and blocker["completed_at"]:
+            assert blocked["started_at"] > blocker["completed_at"], d
+
+
 def test_story_timestamps_ordered():
     for story in fixture()["stories"]:
         if story["started_at"]:
@@ -221,6 +242,10 @@ def test_sprints_and_capacity():
     current = [s for s in fx["sprints"] if s["id"] == fx["meta"]["current_sprint_id"]]
     assert len(current) == 1
     assert current[0]["starts_on"] <= REF.isoformat() <= current[0]["ends_on"]
+    # The capacity calendar outlasts every milestone target, so no forecast
+    # hits the calendar's edge.
+    last_end = max(s["ends_on"] for s in fx["sprints"])
+    assert all(m["target_date"] < last_end for m in fx["milestones"])
     for sprint in fx["sprints"]:
         assert sprint["starts_on"] < sprint["ends_on"]
         assert set(sprint["capacity"]) == member_ids
@@ -242,8 +267,13 @@ def test_stale_in_progress_story_seeded():
     story = stories_by_key(fx)["PC-16"]
     assert story["status"] == "in_progress"
     assert story["started_at"][:10] <= (REF - timedelta(days=21)).isoformat()
+    events = [e for e in fx["history"] if e["entity_key"] == "PC-16"]
+    # Carried over at each sprint close since it started (sprint-21 -> 23);
+    # those moves are bookkeeping, not activity.
+    moves = [(e["old_value"], e["new_value"]) for e in events if e["event_type"] == "sprint_changed"]
+    assert moves == [("sprint-21", "sprint-22"), ("sprint-22", story["sprint_id"])]
     last_touch = max(
-        e["occurred_at"] for e in fx["history"] if e["entity_key"] == "PC-16"
+        e["occurred_at"] for e in events if e["event_type"] != "sprint_changed"
     )
     assert last_touch[:10] <= (REF - timedelta(days=14)).isoformat()
 
