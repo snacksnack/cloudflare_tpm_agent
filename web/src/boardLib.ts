@@ -339,6 +339,8 @@ export function describeEvent(event: HistoryEvent): string {
       return `${event.entity_key} reassigned ${value(event.old_value)} → ${value(event.new_value)} · ${who}`;
     case "due_date_changed":
       return `${event.entity_key} due date ${value(event.old_value)} → ${value(event.new_value)} · ${who}`;
+    case "sprint_changed":
+      return `${event.entity_key} sprint ${value(event.old_value)} → ${value(event.new_value)} · ${who}`;
     case "target_date_changed":
       return `${event.entity_key} target ${value(event.old_value)} → ${value(event.new_value)} · ${who}`;
     case "finish_constraint_changed":

@@ -61,7 +61,7 @@ The convention forbids inferring remaining effort from elapsed time, and the
 RC1-705 program fixture carries none - so explicit values arrive the way
 they would in a real program: the owners report them. A second deterministic
 fixture (`src/remaining_fixtures.py`, hand-chosen constants with its own
-golden digest) supplies owner reports for seven of the nine active stories.
+golden digest) supplies owner reports for eight of the nine active stories.
 They are seeded into the `remaining_reports` table (story, minutes,
 reported_by, reported_on) and merged by the adapter as explicit remaining
 effort with provenance `owner_report`; the `remaining_overrides` argument
@@ -69,12 +69,21 @@ still outranks them, and every work item and result carries its
 `remaining_source` (`override` / `owner_report` / `done` /
 `estimate_default` / unknown).
 
-Two active stories are deliberately left unreported so uncertainty handling
-and C9 risk surfacing stay demonstrable on stock data: **PC-16** (the stale
-story - stale *and* unreported is the risk pair) and **PC-32** (the
-unestimated story). Their forecasts stay `incomplete`, their assignees'
-other forecasts carry `unknown_competing_work`, and Telemetry GA remains an
-explicitly labeled lower bound.
+**PC-32** (the unestimated in-progress story) is deliberately left
+unreported so uncertainty handling and C9 risk surfacing stay demonstrable
+on stock data. **PC-16** (the stale story) was reported once, when it
+started, and has had no activity since: it forecasts, and still surfaces as
+stale. Sprint carryover (`sprint_changed` events at each sprint close) is
+bookkeeping, not activity, so it does not reset the stale clock.
+
+The stock board shows three distinct milestone states (RC1-734): Telemetry
+GA **on track**, Compliance Audit **late** (its known work lands six days
+after the target), and March Launch **unknown** - its only gaps are PC-4's
+deliberate data-quality seeds (PC-32 unreported; PC-33 unassigned and
+unestimated; PC-36 unestimated), and the upstream forecasts they leave
+incomplete. Dev's other forecasts carry `unknown_competing_work`. The sprint
+calendar runs past every milestone target, so no forecast ends on
+`capacity_calendar_exhausted`.
 
 With the reports, Marcus is unknown-free and the PRD's flagship what-if
 ("if PC-23 slips a week, what moves?") forecasts end to end: a five-day slip

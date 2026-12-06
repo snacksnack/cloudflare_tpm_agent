@@ -17,7 +17,7 @@ import schedule_adapter as adapter
 import scheduler
 
 GOLDEN_REPORT_DIGEST = (
-    "13231ad72d80c6181e2a560f4e74ac8d3d2b378e14deb92d59048235919c3285"
+    "86833068207243daabbcb4ccfbb0e5c8d31fd51c63090aa600b28dd12fb050bf"
 )
 
 
@@ -173,15 +173,28 @@ def test_reported_stories_forecast_and_unknowns_stay_honest(inputs):
     assert pc23["completeness"] == "complete"
     assert pc23["remaining_source"] == "owner_report"
     assert "marcus" not in result["unknown_work_by_assignee"]
-    # The deliberate unknowns still surface as risk, and keep the nearest
-    # milestone an explicitly labeled lower bound.
+    # The deliberate unknowns still surface as risk, and keep March Launch
+    # an explicitly labeled lower bound.
     for key in rf.UNREPORTED_KEYS:
         assert result["items"][key]["completeness"] == "incomplete"
         assert "missing_remaining_effort" in result["items"][key]["reasons"]
-    telemetry = result["milestones"]["telemetry-ga"]
-    assert telemetry["completeness"] == "incomplete"
-    assert telemetry["projected_finish"] is None
-    assert telemetry["known_work_is_lower_bound"] is True
+    march = result["milestones"]["march-launch"]
+    assert march["completeness"] == "incomplete"
+    assert march["projected_finish"] is None
+    assert march["known_work_is_lower_bound"] is True
+
+
+def test_stock_milestones_show_three_distinct_states(inputs):
+    # The demo board: one milestone on track, one late, one unknown - and
+    # the unknown one is unknown only because of March's deliberate gaps.
+    ms = scheduler.schedule_program(inputs)["milestones"]
+    telemetry, audit, march = ms["telemetry-ga"], ms["compliance-audit"], ms["march-launch"]
+    assert telemetry["completeness"] != "incomplete" and telemetry["slip_days"] <= 0
+    assert audit["completeness"] != "incomplete" and audit["slip_days"] > 0
+    assert march["completeness"] == "incomplete"
+    assert march["known_work_finish"] < march["target_date"]  # unknown, not late
+    gaps = {k for reason in march["reasons"] for k in reason["story_keys"]}
+    assert gaps == {"PC-32", "PC-33", "PC-34", "PC-35", "PC-36"}
 
 
 def test_what_if_small_slip_is_absorbed_by_capacity(inputs):
@@ -203,7 +216,7 @@ def test_what_if_large_slip_propagates_downstream(inputs):
     )
     pc24 = outcome["diff"]["items"]["PC-24"]
     assert pc24["finish_date"] == {
-        "baseline": "2026-12-23",
+        "baseline": "2026-12-21",
         "scenario": "2026-12-25",
     }
     assert pc24["start_date"]["scenario"] == "2026-12-22"

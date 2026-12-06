@@ -255,7 +255,7 @@ def test_c10_milestone_forecast_preserves_caveats(db):
     assert grounded(result)
     milestones = result["evidence"]["milestones"]
     incomplete = [m for m in milestones.values() if m["completeness"] == "incomplete"]
-    assert incomplete, "PC-16/PC-32 unknowns must keep a milestone incomplete"
+    assert incomplete, "PC-32/PC-33/PC-36 unknowns must keep March Launch incomplete"
     assert any(m["reasons"] for m in incomplete)
     text = assert_renders_and_validates(result)
     # Incomplete-data reasons and lower-bound labeling survive narration.

@@ -417,6 +417,17 @@ describe("describeEvent", () => {
     expect(
       describeEvent(
         event({
+          id: 4,
+          event_type: "sprint_changed",
+          field: "sprint_id",
+          old_value: "sprint-22",
+          new_value: "sprint-23",
+        }),
+      ),
+    ).toBe("PC-21 sprint sprint-22 → sprint-23 · Dev Patel");
+    expect(
+      describeEvent(
+        event({
           id: 3,
           entity_key: "PRP-1",
           event_type: "proposal_applied",

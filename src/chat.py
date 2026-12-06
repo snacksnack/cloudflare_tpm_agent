@@ -656,11 +656,13 @@ def _risk_scan(db, as_of, schedule):
         "SELECT key, title, status, estimate_days, assignee_id, due_date,"
         " started_at FROM stories ORDER BY key"
     )
+    # Sprint carryover is sprint-close bookkeeping, not work on the story,
+    # so it does not reset the stale clock.
     last_activity = {
         row["entity_key"]: row["last_at"]
         for row in db.exec(
             "SELECT entity_key, MAX(occurred_at) AS last_at FROM history_events"
-            " GROUP BY entity_key"
+            " WHERE event_type != 'sprint_changed' GROUP BY entity_key"
         )
     }
     stale_cutoff = (

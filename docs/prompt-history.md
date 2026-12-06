@@ -1012,3 +1012,52 @@ updated; `.dev.vars` restored; no deploy, no account changes, no
 production traffic.
 
 </details>
+
+### 79. Fixture review: why every milestone reads Unknown
+
+> hi. i want to discuss the program copilot - specifically the data in the text fixtures.
+>
+> Too many fixtures have incomplete data, causing many milestone statuses to show as 'Unknown.' It doesn't look good in the UI or when demoing. [board screenshot]
+>
+> Do you see any other issues with the fixtures or suggest any other changes?
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* Diagnosis by seeding the fixtures in memory and running the
+engine: every milestone had several gaps (8 unassigned stories, 4
+unestimated, 2 unreported), and the sprint calendar ended 2027-01-01 while
+targets ran to March, so even complete data would hit
+`capacity_calendar_exhausted`. A wider audit found three stories starting
+before a finished blocker closed (PC-11, PC-16, PC-20), 26 of 100 history
+events on weekends, the stale PC-16 sitting in the current sprint with no
+carryover trail, PC-27 due on Thanksgiving, and Marcus at 16 days against
+about 8 of capacity. Recommended one milestone per state rather than all
+green.
+
+</details>
+
+### 80. RC1-734 fixture realism and milestone status mix
+
+> yes, open the story and start with the split. let's fix 1, 2, and 3. let's also do the smaller polish.
+
+<details>
+<summary>Outcome and verification</summary>
+
+*Outcome:* RC1-734 created under RC1-703. Sprint calendar extended to
+sprint-30 (through 2027-03-12). Owners and estimates filled outside PC-4;
+PC-4 keeps the C9 seeds (PC-32 unreported, PC-33 unassigned and
+unestimated, PC-36 unestimated). Compliance Audit target moved to
+2027-01-14 (epic text now "January audit"). PC-16 reported once at start,
+its dependency re-pointed from the pipeline (PC-14) to the schema registry
+(PC-11), and two `sprint_changed` carryover events added; the C9 stale check
+ignores `sprint_changed`, so carryover does not count as activity. The
+generator now rolls weekend timestamps to Monday and starts work after
+finished blockers close. PC-27's slipped due date moved to 11-25; PC-26
+re-estimated 8 to 5 days (Marcus 13 days vs 8 capacity). Board result:
+Telemetry GA on track, Compliance Audit late by 6 days, March Launch
+unknown. New tests pin no weekend timestamps, no start before a finished
+blocker, carryover events, and the three-state mix; both golden digests
+updated. pytest 417 passed, vitest 115 passed, tsc clean.
+
+</details>

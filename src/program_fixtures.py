@@ -35,7 +35,9 @@ STORY_KEY_START = 10  # stories are PC-10.., epics PC-1..PC-5
 SPRINT_ANCHOR = date(2026, 1, 5)
 SPRINT_DAYS = 14
 SPRINT_END_OFFSET = 11  # second Friday of the window
-SPRINT_OFFSETS = [-3, -2, -1, 0, 1, 2]
+# Three past sprints, the current one, and seven future ones: the calendar
+# runs past the latest milestone target so no forecast hits its edge.
+SPRINT_OFFSETS = list(range(-3, 8))
 
 STORY_STATUSES = ["backlog", "in_progress", "blocked", "in_review", "done"]
 
@@ -90,9 +92,9 @@ EPICS = [
         "key": "PC-5",
         "name": "Data Retention & Compliance",
         "goal": "Telemetry retention matches the agreed policy matrix, enforced "
-        "and evidenced for the February audit.",
+        "and evidenced for the January audit.",
         "owner": "jonah",
-        "target_offset": 71,
+        "target_offset": 44,
     },
 ]
 
@@ -112,7 +114,7 @@ MILESTONES = [
     {
         "id": "compliance-audit",
         "name": "Compliance Audit",
-        "target_offset": 71,
+        "target_offset": 44,
         "epic_keys": ["PC-5"],
     },
 ]
@@ -233,7 +235,7 @@ STORIES = [
         "description": "Dynamic sampling rates per event class so high-volume, "
         "low-value events can be downsampled without a deploy.",
         "status": "backlog",
-        "assignee": None,
+        "assignee": "priya",
         "estimate": 2,
         "priority": "P3",
         "labels": ["telemetry", "cost"],
@@ -335,7 +337,7 @@ STORIES = [
         "stream with deduplication and flap suppression.",
         "status": "in_progress",
         "assignee": "marcus",
-        "estimate": 8,
+        "estimate": 5,
         "priority": "P0",
         "labels": ["alerting", "engine"],
         "sprint": 0,
@@ -395,7 +397,7 @@ STORIES = [
         "description": "Weekly report of the noisiest alerts and acknowledgement "
         "times so teams can prune rules that page without action.",
         "status": "backlog",
-        "assignee": None,
+        "assignee": "elena",
         "estimate": 2,
         "priority": "P3",
         "labels": ["alerting", "quality"],
@@ -444,7 +446,7 @@ STORIES = [
         "description": "Project capacity exhaustion dates from growth trends; "
         "starts simple (linear fit) with an interface for better models later.",
         "status": "backlog",
-        "assignee": None,
+        "assignee": "dev",
         "estimate": 8,
         "priority": "P3",
         "labels": ["capacity", "forecasting"],
@@ -456,8 +458,8 @@ STORIES = [
         "description": "One-click CSV export of any capacity view for planning "
         "spreadsheets.",
         "status": "backlog",
-        "assignee": None,
-        "estimate": 2,
+        "assignee": "dev",
+        "estimate": None,
         "priority": "P3",
         "labels": ["capacity", "export"],
         "sprint": None,
@@ -494,8 +496,8 @@ STORIES = [
         "subject's data across stores, delete it, and produce an evidence "
         "record.",
         "status": "backlog",
-        "assignee": None,
-        "estimate": None,
+        "assignee": "jonah",
+        "estimate": 5,
         "priority": "P2",
         "labels": ["compliance", "privacy"],
         "sprint": None,
@@ -516,10 +518,10 @@ STORIES = [
         "epic": "PC-5",
         "title": "Compliance evidence export",
         "description": "Bundle retention and audit evidence into the format the "
-        "February audit expects.",
+        "January audit expects.",
         "status": "backlog",
-        "assignee": None,
-        "estimate": None,
+        "assignee": "elena",
+        "estimate": 3,
         "priority": "P2",
         "labels": ["compliance", "audit"],
         "sprint": None,
@@ -530,7 +532,7 @@ STORIES = [
         "description": "Run TTL enforcement in dry-run against staging and "
         "reconcile the would-delete set with the policy matrix.",
         "status": "backlog",
-        "assignee": None,
+        "assignee": "jonah",
         "estimate": 3,
         "priority": "P2",
         "labels": ["compliance", "validation"],
@@ -546,7 +548,6 @@ DEPENDENCY_EDGES = [
     ["PC-11", "PC-14"],  # registry before pipeline
     ["PC-13", "PC-14"],  # gateway before pipeline
     ["PC-14", "PC-15"],  # pipeline before backfill
-    ["PC-14", "PC-16"],  # pipeline before cold-storage compression
     ["PC-14", "PC-23"],  # pipeline backpressure feeds adaptive limits (cross-epic)
     ["PC-14", "PC-26"],  # pipeline before alert engine (cross-epic)
     ["PC-14", "PC-32"],  # pipeline before capacity data model (cross-epic)
@@ -562,6 +563,7 @@ DEPENDENCY_EDGES = [
     ["PC-28", "PC-30"],  # routing before escalation policies
     ["PC-32", "PC-34"],  # data model before dashboard UI
     ["PC-32", "PC-35"],  # data model before forecasting
+    ["PC-11", "PC-16"],  # registry schema versions define the columnar layout
     ["PC-11", "PC-38"],  # registry metadata drives TTL enforcement (cross-epic)
     ["PC-37", "PC-38"],  # policy matrix before TTL enforcement
     ["PC-37", "PC-39"],  # policy matrix before erasure workflow
@@ -583,15 +585,25 @@ def _sprint_window(reference, offset):
     return idx, start, start + timedelta(days=SPRINT_END_OFFSET)
 
 
+def _next_weekday(day):
+    """The given day if it is Monday-Friday, else the following Monday."""
+    while day.weekday() >= 5:
+        day = day + timedelta(days=1)
+    return day
+
+
 class _Clock:
     """Per-story event clock: plausible business-hours timestamps that only
-    move forward, so a story's history is always internally ordered."""
+    move forward, so a story's history is always internally ordered. Weekend
+    days roll to the following Monday: nobody files or closes work on a
+    Saturday in this program, matching the engine's weekday calendar."""
 
     def __init__(self, rng):
         self.rng = rng
         self.current = None
 
     def at(self, day):
+        day = _next_weekday(day)
         candidate = datetime(
             day.year, day.month, day.day, self.rng.randint(9, 16), self.rng.randint(0, 59)
         )
@@ -601,7 +613,10 @@ class _Clock:
         return candidate.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
-def _generate_story(index, spec, reference, rng, events, epic_owner):
+def _generate_story(index, spec, reference, rng, events, epic_owner, blocker_done):
+    """blocker_done: completion dates of this story's finished blockers. Work
+    never starts before a finished blocker closed (unfinished blockers are
+    the deliberate started-early cases the engine records as assumptions)."""
     key = _story_key(index)
     flags = spec.get("flags", [])
     sprint_off = spec["sprint"]
@@ -667,6 +682,9 @@ def _generate_story(index, spec, reference, rng, events, epic_owner):
             started_day = reference - timedelta(days=25)
         else:
             started_day = s_start + timedelta(days=rng.randint(0, 2))
+        if blocker_done:
+            started_day = max(started_day, max(blocker_done) + timedelta(days=1))
+        started_day = _next_weekday(started_day)
         started_at = clock.at(started_day)
         events.append(
             {
@@ -700,6 +718,7 @@ def _generate_story(index, spec, reference, rng, events, epic_owner):
             latest = min(s_end, reference - timedelta(days=1))
             if completed_day > latest:
                 completed_day = latest
+            completed_day = max(completed_day, started_day + timedelta(days=1))
             review_day = max(started_day + timedelta(days=1), completed_day - timedelta(days=1))
             events.append(
                 {
@@ -724,6 +743,23 @@ def _generate_story(index, spec, reference, rng, events, epic_owner):
                     "occurred_at": completed_at,
                 }
             )
+        elif "stale" in flags and sprint_off is not None:
+            # Carried over at each sprint close since it started; the moves
+            # are sprint-close bookkeeping, not work on the story.
+            started_idx = _sprint_index(started_day)
+            for idx in range(started_idx + 1, sprint_idx + 1):
+                rollover = SPRINT_ANCHOR + timedelta(days=idx * SPRINT_DAYS)
+                events.append(
+                    {
+                        "entity_key": key,
+                        "event_type": "sprint_changed",
+                        "field": "sprint_id",
+                        "old_value": f"sprint-{idx - 1}",
+                        "new_value": f"sprint-{idx}",
+                        "actor": "sofia",
+                        "occurred_at": clock.at(rollover),
+                    }
+                )
         elif status == "in_review":
             review_day = min(started_day + timedelta(days=rng.randint(3, 5)), reference - timedelta(days=1))
             events.append(
@@ -754,7 +790,8 @@ def _generate_story(index, spec, reference, rng, events, epic_owner):
     if "overdue" in flags:
         # Seeded imperfection: the due date slipped once and is still in the past.
         first_due = (reference - timedelta(days=11)).isoformat()
-        due_date = (reference - timedelta(days=4)).isoformat()
+        # The slipped date lands mid-week, clear of the Thanksgiving holiday.
+        due_date = (reference - timedelta(days=6)).isoformat()
         events.append(
             {
                 "entity_key": key,
@@ -815,10 +852,18 @@ def generate_program(seed=DEFAULT_SEED, reference_date=DEFAULT_REFERENCE_DATE):
     owners = {e["key"]: e["owner"] for e in EPICS}
     events = []
     stories = []
+    completed = {}  # story key -> completion date, for blocker-aware starts
     for index, spec in enumerate(STORIES):
-        stories.append(
-            _generate_story(index, spec, reference, rng, events, owners[spec["epic"]])
+        key = _story_key(index)
+        blocker_done = [
+            completed[b] for b, t in DEPENDENCY_EDGES if t == key and b in completed
+        ]
+        story = _generate_story(
+            index, spec, reference, rng, events, owners[spec["epic"]], blocker_done
         )
+        if story["completed_at"]:
+            completed[key] = date.fromisoformat(story["completed_at"][:10])
+        stories.append(story)
 
     # Epic status derives from its stories' states.
     epics = []
