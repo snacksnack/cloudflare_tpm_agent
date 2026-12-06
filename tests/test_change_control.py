@@ -14,6 +14,7 @@ import sqlite3
 import pytest
 
 import auth
+import board
 import change_control as cc
 import fixture_sinks
 import program_fixtures as pf
@@ -498,6 +499,25 @@ def test_full_apply_lifecycle_updates_state_and_audit(db):
     assert final["applied_at"] == T2
     assert final["decided_by"] == "demo-approver"
     assert final["apply_result"] == result
+
+
+def test_demo_rescope_apply_flips_compliance_audit_on_the_board(db):
+    # README walkthrough end to end (RC1-736): propose the PC-39 re-scope,
+    # approve and apply, and the board's Compliance Audit forecast goes from
+    # six days late to two days early.
+    def audit_card():
+        return next(
+            m for m in board.board_view(db)["milestones"] if m["id"] == "compliance-audit"
+        )
+
+    assert audit_card()["slip_days"] == 6
+    proposal = _propose(db, {"remaining_overrides": {"PC-39": 480}}, "PC-39 re-scoped")
+    begin = cc.begin_apply(db, APPROVER, proposal["id"], T1)
+    _run_pipeline(db, proposal["id"], begin["apply_id"], T2)
+    card = audit_card()
+    assert card["completeness"] != scheduler.INCOMPLETE
+    assert card["projected_finish"] == "2027-01-12"
+    assert card["slip_days"] == -2
 
 
 def test_apply_finish_is_idempotent_per_apply_id(db):

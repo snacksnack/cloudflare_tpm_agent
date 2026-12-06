@@ -69,7 +69,7 @@ on PC-26?"* (a single record returns its whole history; the program as a
 whole defaults to the last week). Re-run `scripts/seed.py` any time to reset to the same state
 (`--reset` clears instead).
 
-## Walkthrough: question → slip → diff → proposal → approval
+## Walkthrough: question → what-if → diff → proposal → approval
 
 A reproducible end-to-end loop in the UI. The same loop by curl is in
 [`docs/architecture.md`](docs/architecture.md#end-to-end-flow-by-curl).
@@ -87,13 +87,18 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
    [Verification](#verification)) - and
    an always-visible "as of · revision · sources" line, with the narrator
    details one **Details** disclosure away.
-2. **Simulate a slip.** Ask *"If PC-23 slips 10 working days, what moves?"*
-   The engine evaluates the what-if and the answer summarizes the impact
-   with citations.
+2. **Simulate a re-scope.** Compliance Audit is late because Jonah's queue
+   runs past its target: PC-40, then PC-39, then PC-30 (higher-priority
+   March Launch work), and only then the audit's dry-run, PC-42. Ask *"If the
+   erasure workflow has 1 day of work left, what moves?"* Copilot resolves
+   the story without its key (PC-39), and the answer cites the impact:
+   Compliance Audit moves from 6 days late to 2 days early, and March
+   Launch's earliest possible date pulls in because Jonah is freed sooner.
+   (For a slip instead, *"If PC-42 slips a week, what moves?"* deepens the
+   audit's lateness from 6 to 13 days.)
 3. **Review the diff.** Open **Scenarios** and follow the guided steps:
-   under *1 · Define changes*, use **+ Report a finish delay** (story
-   `PC-23`, 10 working days — or switch to **pick a date**), then press
-   **Evaluate**. Step 2 opens with the assumptions behind the dates, then
+   under *1 · Define changes*, use **+ Override remaining effort** (story
+   `PC-39`, 1 day), then press **Evaluate**. Step 2 opens with the assumptions behind the dates, then
    milestone movement, the dependency-only critical path, before/after
    story timelines with calendar-day deltas, and the exact field changes;
    an absorbed change says so explicitly.
@@ -108,7 +113,7 @@ A reproducible end-to-end loop in the UI. The same loop by curl is in
    reason shown; the server enforces the approver role on every request
    regardless, so a direct API call gets the same 403.)
 6. **Verify board and history.** Open **Board**: the forecast dates have
-   moved, the affected milestone state updates, and Recent activity shows
+   moved, Compliance Audit now reads **On track**, and Recent activity shows
    the apply with its mutation events folded under the proposal headline.
    The proposal's own page now shows status `applied` and its audit trail;
    `GET /api/history` has the append-only record.
